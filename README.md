@@ -1,6 +1,6 @@
-# FloodFlow CDO
+# FloodFlowWorkProgress
 
-FloodFlow CDO is a local flood reporting and response website for Cagayan de Oro. The Node.js server serves the website, JSON API, and API documentation.
+Working site and activation guide for FloodFlow CDO. The runnable application source is maintained in [DannRoa/FloodFlowCDO](https://github.com/DannRoa/FloodFlowCDO); this repository currently contains the project README.
 
 ## Requirements
 
@@ -10,7 +10,7 @@ FloodFlow CDO is a local flood reporting and response website for Cagayan de Oro
 
 ## Run locally
 
-1. Clone the repository and open its folder:
+1. Clone the application source repository and open its folder:
 
    ```sh
    git clone https://github.com/DannRoa/FloodFlowCDO.git
