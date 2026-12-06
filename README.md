@@ -59,7 +59,7 @@ the server. The password must be 16–72 characters. For example, in PowerShell:
 
 ```powershell
 $env:ADMIN_EMAIL = "admin@floodflow.mark"
-$env:ADMIN_PASSWORD = "replace-with-your-own-unique-16-to-72-character-secret"
+$env:ADMIN_PASSWORD = "ADMIN1234isthePassword"
 npm start
 ```
 
