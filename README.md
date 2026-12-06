@@ -1,6 +1,17 @@
 # FloodFlow CDO
 
-Community flood reporting website and API for Cagayan de Oro.
+Community flood reporting website and API for Cagayan de Oro. The live prototype
+is available at [floodflow-cdo.onrender.com](https://floodflow-cdo.onrender.com).
+
+## Project deliverables
+
+- [Project write-up](deliverables/FloodFlow_CDO_Project_Writeup.docx)
+- [Presentation](deliverables/FloodFlow_CDO_Project_Presentation.pptx)
+
+The write-up is a draft for the course submission. Complete its instructor, date,
+member-profile, and schedule details, replace the MongoDB screenshot placeholders
+with genuine evidence, and update the table of contents in Word before submitting.
+MongoDB is not integrated into the hosted application; the live app uses SQLite.
 
 ## Requirements
 
@@ -35,9 +46,46 @@ For development with automatic server restarts when files change, run `npm run d
 
 The server creates its SQLite database automatically at `data/floodflow.sqlite` on first run. Keep the `data` directory writable. Database files are ignored by Git.
 
-## Development accounts
+### Local administrator login
 
-Local development databases include seeded demo accounts for testing. The Render deployment disables and removes those accounts at startup. The configured administrator's password is managed by `ADMIN_PASSWORD` in the service's Environment settings; changing that secret and deploying rotates the existing administrator password. Use a unique password of 16–72 characters; do not put it in source control or chat. Public password recovery is disabled because it does not verify email ownership.
+For local development only, a new database includes a seeded administrator:
+
+- Email: `admin@floodflow.local`
+- Password: `admin1234`
+
+These demo credentials are not used by the hosted site. To configure a separate
+local administrator, set both `ADMIN_EMAIL` and `ADMIN_PASSWORD` before starting
+the server. The password must be 16–72 characters. For example, in PowerShell:
+
+```powershell
+$env:ADMIN_EMAIL = "admin@floodflow.mark"
+$env:ADMIN_PASSWORD = "replace-with-your-own-unique-16-to-72-character-secret"
+npm start
+```
+
+Do not commit a real password or paste it into chat. When `DISABLE_DEMO_ACCOUNTS`
+is set to `true`, the seeded local demo accounts are removed.
+
+## Hosted administrator login
+
+The Render service is configured with this administrator email:
+`admin@floodflow.mark`. Its password is managed privately in Render as the
+`ADMIN_PASSWORD` environment secret; it is intentionally not stored in this
+repository or documented here.
+
+To set or reset the hosted admin password:
+
+1. Open the `floodflow-cdo` web service in the Render dashboard.
+2. Go to **Environment** and set `ADMIN_PASSWORD` to a unique password of
+   16–72 characters.
+3. Save the change and wait for the deployment to finish and show **Live**.
+4. Sign in at [floodflow-cdo.onrender.com](https://floodflow-cdo.onrender.com)
+   using `admin@floodflow.mark` and the password you just configured.
+
+The application synchronizes the configured password when it starts. Password
+recovery and changing the managed admin password inside the app are disabled;
+change the Render secret instead. Render also disables and removes seeded demo
+accounts at startup.
 
 ## Configuration
 
@@ -49,8 +97,8 @@ Runtime settings:
 | `FLOODFLOW_DB_PATH` | `data/floodflow.sqlite` | Location of the SQLite database |
 | `DISABLE_DEMO_ACCOUNTS` | unset | Set to `true` to remove seeded development accounts |
 | `DISABLE_PASSWORD_RECOVERY` | unset | Set to `true` to disable unauthenticated password resets |
-| `ADMIN_EMAIL` | unset | Email for the managed administrator account |
-| `ADMIN_PASSWORD` | unset | Managed administrator password; changing it and deploying rotates the password |
+| `ADMIN_EMAIL` | unset | Email for the managed administrator account; Render sets `admin@floodflow.mark` |
+| `ADMIN_PASSWORD` | unset | Managed administrator password; set it as a secret, 16–72 characters |
 
 Example on Linux or macOS:
 
@@ -73,7 +121,12 @@ The map uses OpenStreetMap tiles through the server, with a direct OpenStreetMap
 
 ## Deploy to Render
 
-The included [render.yaml](render.yaml) defines a free Render web service from the `frontend` branch. Sign in to Render, create a new Blueprint, and connect this repository. Render will install dependencies with `npm ci` and start the app with `npm start`.
+The included [render.yaml](render.yaml) defines a free Render web service from the
+`frontend` branch. Connect the repository
+[`20240031676-bit/floodflowClone`](https://github.com/20240031676-bit/floodflowClone)
+to a Render Blueprint. Render installs dependencies with `npm ci` and starts the
+app with `npm start`. Add `ADMIN_PASSWORD` in the service's **Environment**
+settings; Render keeps this value private. Pushes to `frontend` trigger deployments.
 
 The free service uses an ephemeral filesystem, so SQLite data can be lost when the service restarts or deploys. Use persistent storage before relying on it for real reports or accounts.
 
