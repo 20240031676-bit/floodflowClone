@@ -231,7 +231,6 @@ function authView() {
             ${state.register ? '<label>Coverage area<select name="coverage_area_id" id="register-coverage-area"><option value="">Loading areas…</option></select></label>' : ""}
             <button class="btn primary" type="submit">${state.register ? "Create account" : state.forgotPassword ? "Reset password" : "Sign in"}</button>
           </form>
-          ${state.register || state.forgotPassword ? "" : `<div class="demo-logins"><button type="button" class="btn small" data-demo="admin">Admin demo</button><button type="button" class="btn small" data-demo="civilian">Civilian demo</button></div>`}
           ${state.register || state.forgotPassword ? "" : `<button type="button" class="btn small forgot-password-button" id="forgot-password" ${state.loginAttempts >= 3 ? "" : "hidden"}>Forgot password</button>`}
           <p class="auth-switch">${state.register || state.forgotPassword ? "Already have an account?" : "New to FloodFlow?"} <button id="auth-switch">${state.register || state.forgotPassword ? "Sign in" : "Create account"}</button></p>
         </div>
@@ -291,16 +290,6 @@ function authView() {
       throw error;
     }
   }
-  document.querySelectorAll("[data-demo]").forEach((button) => button.onclick = async () => {
-    const civilian = button.dataset.demo === "civilian";
-    button.disabled = true;
-    try {
-      await signIn(civilian ? "commuter@floodflow.local" : "admin@floodflow.local", civilian ? "commuter1234" : "admin1234");
-    } catch (error) {
-      toast(error.message);
-      button.disabled = false;
-    }
-  });
   document.getElementById("auth-form").onsubmit = async (event) => {
     event.preventEvent?.();
     event.preventDefault();

@@ -35,16 +35,9 @@ For development with automatic server restarts when files change, run `npm run d
 
 The server creates its SQLite database automatically at `data/floodflow.sqlite` on first run. Keep the `data` directory writable. Database files are ignored by Git.
 
-## Demo accounts
+## Development accounts
 
-On a new database, the seeded accounts are:
-
-| Role | Email | Password |
-| --- | --- | --- |
-| Admin | `admin@floodflow.local` | `admin1234` |
-| Civilian | `commuter@floodflow.local` | `commuter1234` |
-
-You can also use the demo buttons on the sign-in page. Existing database data takes precedence over the seed accounts, so these credentials may not work if the database has already been initialized or changed.
+Local development databases include seeded demo accounts for testing. The Render deployment disables and removes those accounts at startup. The public site supports regular account registration; administrator access must be provisioned separately before using admin features.
 
 ## Configuration
 
@@ -78,7 +71,7 @@ The map uses OpenStreetMap tiles through the server, with a direct OpenStreetMap
 
 The included [render.yaml](render.yaml) defines a free Render web service from the `frontend` branch. Sign in to Render, create a new Blueprint, and connect this repository. Render will install dependencies with `npm ci` and start the app with `npm start`.
 
-The free service uses an ephemeral filesystem, so SQLite data can be lost when the service restarts or deploys. Use persistent storage before relying on it for real reports or accounts. Do not expose the demo accounts or the current password-recovery flow to the public internet without replacing them with secure production authentication and verified recovery.
+The free service uses an ephemeral filesystem, so SQLite data can be lost when the service restarts or deploys. Use persistent storage before relying on it for real reports or accounts. The Render deployment disables the seeded demo accounts; it still needs persistent storage and secure account recovery before production use.
 
 ## Street data
 

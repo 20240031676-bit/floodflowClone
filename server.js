@@ -155,6 +155,13 @@ users.forEach((user) => {
   if (user.role === "commuter") user.role = "civilian";
   if (user.profile_completed === undefined) user.profile_completed = false;
 });
+const removedDemoAccountIds = [];
+if (process.env.DISABLE_DEMO_ACCOUNTS === "true") {
+  const demoAccountEmails = new Set(["admin@floodflow.local", "commuter@floodflow.local"]);
+  const demoAccounts = users.filter((user) => demoAccountEmails.has(user.email.toLocaleLowerCase("en")));
+  removedDemoAccountIds.push(...demoAccounts.map((user) => user.id));
+  users = users.filter((user) => !demoAccountEmails.has(user.email.toLocaleLowerCase("en")));
+}
 if (persistedStreetState) streets = JSON.parse(persistedStreetState.streets_json);
 else if (persistedState) {
   const saved = JSON.parse(persistedState.state_json);
@@ -165,6 +172,12 @@ function saveAppState(saveStreets = false) {
   const state = { coverageAreas, coverageAreaSuggestions, users, reports, advisories, assistanceRequests, notifications, nextId };
   database.prepare("INSERT INTO app_state (id, state_json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json").run(JSON.stringify(state));
   if (saveStreets) database.prepare("INSERT INTO street_state (id, streets_json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET streets_json = excluded.streets_json").run(JSON.stringify(streets));
+}
+
+if (removedDemoAccountIds.length) {
+  const deleteProfilePhoto = database.prepare("DELETE FROM photos WHERE entity_type = 'profile' AND entity_id = ?");
+  removedDemoAccountIds.forEach((id) => deleteProfilePhoto.run(id));
+  saveAppState();
 }
 
 app.use((req, res, next) => {
