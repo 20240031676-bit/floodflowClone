@@ -208,7 +208,10 @@ if (configuredAdminEmail && configuredAdminPassword) {
   if (existingAdmin && existingAdmin.role !== "admin") {
     throw new Error("ADMIN_EMAIL already belongs to a non-admin account. Configure a different admin email.");
   }
-  if (!existingAdmin) {
+  if (existingAdmin && !verifyPassword(existingAdmin.password, configuredAdminPassword)) {
+    existingAdmin.password = hashPassword(configuredAdminPassword);
+    startupStateChanged = true;
+  } else if (!existingAdmin) {
     users.push({
       id: newId(),
       name: "FloodFlow Admin",
@@ -412,6 +415,9 @@ app.post("/api/auth/login", (req, res) => {
 app.post("/api/auth/forgot-password", (req, res) => {
   if (process.env.DISABLE_PASSWORD_RECOVERY === "true") return bad(res, 403, "Forbidden", "Password recovery is disabled for this deployment.");
   const email = String(req.body.email || "").trim();
+  if (configuredAdminEmail && email.toLowerCase() === configuredAdminEmail.toLowerCase()) {
+    return bad(res, 403, "Forbidden", "The administrator password is managed in the service environment.");
+  }
   const newPassword = typeof req.body.new_password === "string" ? req.body.new_password : "";
   if (!email) return bad(res, 400, "Bad Request", "Email is required.");
   if (newPassword.length < 8 || newPassword.length > 72) return bad(res, 400, "Bad Request", "The new password must contain 8 to 72 characters.");
@@ -430,6 +436,9 @@ app.post("/api/auth/forgot-password", (req, res) => {
 app.get("/api/users", auth, admin, (req, res) => res.json(users.map(publicUser)));
 app.get("/api/users/me", auth, (req, res) => res.json(publicUser(req.user)));
 app.patch("/api/users/me/password", auth, (req, res) => {
+  if (configuredAdminEmail && req.user.email.toLowerCase() === configuredAdminEmail.toLowerCase()) {
+    return bad(res, 403, "Forbidden", "The administrator password is managed in the service environment.");
+  }
   const currentPassword = typeof req.body.current_password === "string" ? req.body.current_password : "";
   const newPassword = typeof req.body.new_password === "string" ? req.body.new_password : "";
   if (!verifyPassword(req.user.password, currentPassword)) return bad(res, 400, "Bad Request", "The current password is incorrect.");

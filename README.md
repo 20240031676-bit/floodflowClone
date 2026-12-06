@@ -37,7 +37,7 @@ The server creates its SQLite database automatically at `data/floodflow.sqlite` 
 
 ## Development accounts
 
-Local development databases include seeded demo accounts for testing. The Render deployment disables and removes those accounts at startup. Render creates the configured administrator after `ADMIN_PASSWORD` is set in the service's Environment settings. Use a unique password of 16–72 characters; do not put it in source control or chat. Public password recovery is disabled because it does not verify email ownership.
+Local development databases include seeded demo accounts for testing. The Render deployment disables and removes those accounts at startup. The configured administrator's password is managed by `ADMIN_PASSWORD` in the service's Environment settings; changing that secret and deploying rotates the existing administrator password. Use a unique password of 16–72 characters; do not put it in source control or chat. Public password recovery is disabled because it does not verify email ownership.
 
 ## Configuration
 
@@ -49,8 +49,8 @@ Runtime settings:
 | `FLOODFLOW_DB_PATH` | `data/floodflow.sqlite` | Location of the SQLite database |
 | `DISABLE_DEMO_ACCOUNTS` | unset | Set to `true` to remove seeded development accounts |
 | `DISABLE_PASSWORD_RECOVERY` | unset | Set to `true` to disable unauthenticated password resets |
-| `ADMIN_EMAIL` | unset | Email for the one-time bootstrap administrator |
-| `ADMIN_PASSWORD` | unset | Bootstrap password; set it as a secret in Render |
+| `ADMIN_EMAIL` | unset | Email for the managed administrator account |
+| `ADMIN_PASSWORD` | unset | Managed administrator password; changing it and deploying rotates the password |
 
 Example on Linux or macOS:
 
