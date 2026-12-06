@@ -134,6 +134,65 @@ paths:
                 status: 401
                 error: Unauthorized
                 message: Invalid email or password.
+  /users/me/password:
+    patch:
+      tags: [Users]
+      summary: Reset the logged-in user's password
+      description: Verifies the current password, sets a new password, and invalidates existing login tokens.
+      operationId: resetMyPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetRequest'
+      responses:
+        '200':
+          description: Password reset successfully. Existing login tokens are invalid.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, message]
+                properties:
+                  updated:
+                    type: boolean
+                  message:
+                    type: string
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/forgot-password:
+    post:
+      tags: [Auth]
+      summary: Reset a password after account login failures
+      description: Demo recovery endpoint that sets a new password by email and revokes existing login tokens.
+      operationId: forgotPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordRequest'
+      responses:
+        '200':
+          description: Password reset successfully.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, message]
+                properties:
+                  updated:
+                    type: boolean
+                  message:
+                    type: string
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
   # --------------------------------------------------------------- USERS
   /users:
     get:
@@ -517,7 +576,7 @@ paths:
     get:
       tags: [Streets]
       summary: List streets with their current flood status
-      description: Each street includes the computed `flood_status`. Inactive streets are hidden from commuters.
+      description: Each street includes the computed `flood_status`. The citywide catalog includes named streets and individually addressable unnamed OSM road segments. Inactive streets are hidden from commuters.
       operationId: listStreets
       parameters:
         - $ref: '#/components/parameters/Page'
@@ -530,7 +589,7 @@ paths:
             minimum: 1
         - name: q
           in: query
-          description: Case-insensitive search on the street name.
+          description: Case-insensitive search on street names, available address tags, and road attributes.
           schema:
             type: string
             maxLength: 100
@@ -619,6 +678,20 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /streets/summary:
+    get:
+      tags: [Streets]
+      summary: Get the citywide street catalog counts and data source
+      operationId: getStreetCatalogSummary
+      responses:
+        '200':
+          description: Catalog size, source date, and OpenStreetMap attribution.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreetCatalogSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /streets/{id}:
     parameters:
       - $ref: '#/components/parameters/IdPath'
@@ -1519,11 +1592,11 @@ components:
     Limit:
       name: limit
       in: query
-      description: Items per page.
+      description: Items per page (maximum 1,000 for street listings).
       schema:
         type: integer
         minimum: 1
-        maximum: 100
+        maximum: 1000
         default: 20
   responses:
     ValidationError:
@@ -1677,7 +1750,6 @@ components:
         coverage_area_id:
           type: integer
           minimum: 1
-          nullable: true
     LoginRequest:
       type: object
       required: [email, password]
@@ -1688,6 +1760,34 @@ components:
         password:
           type: string
           format: password
+          writeOnly: true
+    PasswordResetRequest:
+      type: object
+      required: [current_password, new_password]
+      properties:
+        current_password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 72
+        new_password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 72
+          writeOnly: true
+    ForgotPasswordRequest:
+      type: object
+      required: [email, new_password]
+      properties:
+        email:
+          type: string
+          format: email
+        new_password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 72
           writeOnly: true
     AuthResponse:
       type: object
@@ -1712,6 +1812,7 @@ components:
         coverage_area_id:
           type: integer
           minimum: 1
+          nullable: true
           nullable: true
     UserAdminUpdate:
       type: object
@@ -1821,9 +1922,99 @@ components:
         note:
           type: string
           description: Plain-language caveat. Never states that the street is safe.
+    StreetAddress:
+      type: object
+      required: [street, city, region, country, formatted]
+      properties:
+        house_number:
+          type: string
+          nullable: true
+        street:
+          type: string
+        barangay:
+          type: string
+          nullable: true
+          description: Present only when available from a coverage area or OpenStreetMap address tags.
+        coverage_area:
+          type: string
+          nullable: true
+        city:
+          type: string
+        region:
+          type: string
+        country:
+          type: string
+        tags:
+          type: object
+          additionalProperties:
+            oneOf:
+              - type: string
+              - type: array
+                items:
+                  type: string
+        formatted:
+          type: string
+          description: Best available street-level address. House numbers and barangays may be absent from OSM.
+    StreetCatalogSummary:
+      type: object
+      required: [street_catalog_count, named_street_count, unnamed_segment_count, road_segment_count, named_road_segment_count, source, generated_at, attribution]
+      properties:
+        street_catalog_count:
+          type: integer
+          description: Number of selectable catalog records, including grouped named streets and individually addressable unnamed segments.
+        named_street_count:
+          type: integer
+        unnamed_segment_count:
+          type: integer
+        road_segment_count:
+          type: integer
+        named_road_segment_count:
+          type: integer
+        source:
+          type: string
+          enum: [OpenStreetMap]
+        generated_at:
+          type: string
+          format: date-time
+        attribution:
+          type: string
+    StreetSummary:
+      type: object
+      required: [id, name, address, latitude, longitude]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        address:
+          $ref: '#/components/schemas/StreetAddress'
+        latitude:
+          type: number
+          nullable: true
+        longitude:
+          type: number
+          nullable: true
+        segment_count:
+          type: integer
+        highway_types:
+          type: array
+          items:
+            type: string
+        attributes:
+          type: object
+          additionalProperties:
+            oneOf:
+              - type: string
+              - type: array
+                items:
+                  type: string
+        osm_source:
+          type: string
+          nullable: true
     Street:
       type: object
-      required: [id, name, coverage_area_id, is_active, flood_status, created_at]
+      description: Citywide Cagayan de Oro road catalog from OpenStreetMap, including named streets and unnamed mapped road segments.
+      required: [id, name, coverage_area_id, address, is_active, flood_status, created_at]
       properties:
         id:
           type: integer
@@ -1832,6 +2023,14 @@ components:
           type: string
         coverage_area_id:
           type: integer
+          nullable: true
+          description: Null for citywide OSM streets not assigned to a FloodFlow coverage area.
+        catalog_id:
+          type: integer
+          nullable: true
+          description: Stable catalog identifier for an imported OpenStreetMap street or road segment.
+        address:
+          $ref: '#/components/schemas/StreetAddress'
         latitude:
           type: number
           format: double
@@ -1849,6 +2048,41 @@ components:
           description: Streets that connect to this one, used for bypass suggestions.
           items:
             type: integer
+        segment_count:
+          type: integer
+          minimum: 1
+          description: Number of OSM road segments represented by this street entry.
+        highway_types:
+          type: array
+          items:
+            type: string
+        way_ids:
+          type: array
+          items:
+            type: integer
+        locations:
+          type: array
+          items:
+            type: object
+            required: [way_id, latitude, longitude]
+            properties:
+              way_id:
+                type: integer
+              latitude:
+                type: number
+              longitude:
+                type: number
+        attributes:
+          type: object
+          additionalProperties:
+            oneOf:
+              - type: string
+              - type: array
+                items:
+                  type: string
+        osm_source:
+          type: string
+          nullable: true
         is_active:
           type: boolean
         flood_status:
@@ -1897,6 +2131,7 @@ components:
         coverage_area_id:
           type: integer
           minimum: 1
+          nullable: true
         latitude:
           type: number
           format: double
@@ -1922,6 +2157,8 @@ components:
           type: integer
         name:
           type: string
+        address:
+          $ref: '#/components/schemas/StreetAddress'
         level:
           $ref: '#/components/schemas/FloodLevel'
         active_report_count:
@@ -1940,6 +2177,8 @@ components:
       properties:
         street_id:
           type: integer
+        street_details:
+          $ref: '#/components/schemas/StreetSummary'
         computed_at:
           type: string
           format: date-time
@@ -1970,6 +2209,12 @@ components:
         description:
           type: string
           nullable: true
+        location_details:
+          type: string
+          nullable: true
+          description: House number, block, intersection or landmark within the street.
+        street_details:
+          $ref: '#/components/schemas/StreetSummary'
         observed_at:
           type: string
           format: date-time
@@ -2018,6 +2263,9 @@ components:
         description:
           type: string
           maxLength: 500
+        location_details:
+          type: string
+          maxLength: 300
         observed_at:
           type: string
           format: date-time
@@ -2031,6 +2279,9 @@ components:
         description:
           type: string
           maxLength: 500
+        location_details:
+          type: string
+          maxLength: 300
         observed_at:
           type: string
           format: date-time
@@ -2161,8 +2412,11 @@ components:
           type: integer
         coverage_area_id:
           type: integer
+          nullable: true
           readOnly: true
           description: Copied from the street.
+        street_details:
+          $ref: '#/components/schemas/StreetSummary'
         report_id:
           type: integer
           nullable: true
@@ -2171,6 +2425,9 @@ components:
           $ref: '#/components/schemas/AssistanceType'
         description:
           type: string
+        location_details:
+          type: string
+          maxLength: 300
         contact_number:
           type: string
         number_of_people:
@@ -2214,6 +2471,9 @@ components:
           type: string
           minLength: 5
           maxLength: 500
+        location_details:
+          type: string
+          maxLength: 300
         contact_number:
           type: string
           pattern: '^[0-9+() -]{7,20}$'
@@ -2231,6 +2491,9 @@ components:
           type: string
           minLength: 5
           maxLength: 500
+        location_details:
+          type: string
+          maxLength: 300
         contact_number:
           type: string
           pattern: '^[0-9+() -]{7,20}$'
