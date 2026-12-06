@@ -1,17 +1,10 @@
-const express = require("express");
-const swaggerUi = require("swagger-ui-express");
-const YAML = require("yamljs");
-const swaggerDocument = YAML.load("./ITCC14API_MojoGojo_Final.yaml");
+"use strict";
 
-const app = express();
-const port = 3000;
+const app = require("./app");
 
-app.use("/api", swaggerUi.serve, swaggerUi.setup(swaggerDocument));
-
-app.get("/", (req, res) => {
-  res.send("Hello World!");
-});
+const port = process.env.PORT || 3000;
 
 app.listen(port, () => {
-  console.log(`Example app listening at http://localhost:${port}`);
+  console.log(`FloodFlow CDO API listening at http://localhost:${port}`);
+  console.log(`Swagger UI / API docs:        http://localhost:${port}/api`);
 });

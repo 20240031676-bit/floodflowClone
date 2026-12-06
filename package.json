@@ -1,13 +1,15 @@
 {
   "name": "api_server",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "FloodFlow CDO API: community flood reports, street flood status, bypass suggestions, advisories and assistance requests for Cagayan de Oro (ITCC 14, group MojoGojo).",
+  "main": "server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test test/api.test.js"
   },
-  "keywords": [],
-  "author": "",
+  "keywords": ["flood", "express", "openapi", "swagger", "cagayan-de-oro"],
+  "author": "MojoGojo (ITCC 14)",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
