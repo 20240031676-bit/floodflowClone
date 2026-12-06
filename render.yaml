@@ -12,3 +12,9 @@ services:
         value: 22.13.0
       - key: DISABLE_DEMO_ACCOUNTS
         value: "true"
+      - key: DISABLE_PASSWORD_RECOVERY
+        value: "true"
+      - key: ADMIN_EMAIL
+        value: admin@floodflow.mark
+      - key: ADMIN_PASSWORD
+        sync: false

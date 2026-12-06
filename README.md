@@ -37,16 +37,20 @@ The server creates its SQLite database automatically at `data/floodflow.sqlite` 
 
 ## Development accounts
 
-Local development databases include seeded demo accounts for testing. The Render deployment disables and removes those accounts at startup. The public site supports regular account registration; administrator access must be provisioned separately before using admin features.
+Local development databases include seeded demo accounts for testing. The Render deployment disables and removes those accounts at startup. Render creates the configured administrator after `ADMIN_PASSWORD` is set in the service's Environment settings. Use a unique password of 16–72 characters; do not put it in source control or chat. Public password recovery is disabled because it does not verify email ownership.
 
 ## Configuration
 
-Both settings are optional:
+Runtime settings:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `3000` | HTTP port for the site and API |
 | `FLOODFLOW_DB_PATH` | `data/floodflow.sqlite` | Location of the SQLite database |
+| `DISABLE_DEMO_ACCOUNTS` | unset | Set to `true` to remove seeded development accounts |
+| `DISABLE_PASSWORD_RECOVERY` | unset | Set to `true` to disable unauthenticated password resets |
+| `ADMIN_EMAIL` | unset | Email for the one-time bootstrap administrator |
+| `ADMIN_PASSWORD` | unset | Bootstrap password; set it as a secret in Render |
 
 Example on Linux or macOS:
 
@@ -71,7 +75,7 @@ The map uses OpenStreetMap tiles through the server, with a direct OpenStreetMap
 
 The included [render.yaml](render.yaml) defines a free Render web service from the `frontend` branch. Sign in to Render, create a new Blueprint, and connect this repository. Render will install dependencies with `npm ci` and start the app with `npm start`.
 
-The free service uses an ephemeral filesystem, so SQLite data can be lost when the service restarts or deploys. Use persistent storage before relying on it for real reports or accounts. The Render deployment disables the seeded demo accounts; it still needs persistent storage and secure account recovery before production use.
+The free service uses an ephemeral filesystem, so SQLite data can be lost when the service restarts or deploys. Use persistent storage before relying on it for real reports or accounts.
 
 ## Street data
 

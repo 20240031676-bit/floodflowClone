@@ -238,6 +238,11 @@ function authView() {
     </main>`;
   document.getElementById("auth-switch").onclick = () => { state.register = state.forgotPassword ? false : !state.register; state.forgotPassword = false; authView(); };
   const forgotPasswordButton = document.getElementById("forgot-password");
+  if (forgotPasswordButton) {
+    api("/auth/config").then((config) => {
+      if (!config.password_recovery_enabled) forgotPasswordButton.remove();
+    }).catch((error) => toast(error.message));
+  }
   if (forgotPasswordButton) forgotPasswordButton.onclick = () => { state.forgotPassword = true; authView(); };
   const registrationAreaSelect = document.getElementById("register-coverage-area");
   if (registrationAreaSelect) {

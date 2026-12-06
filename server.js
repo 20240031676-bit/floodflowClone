@@ -79,6 +79,23 @@ const now = () => new Date().toISOString();
 const isoHours = (hours) => new Date(Date.now() + hours * 3600000).toISOString();
 let nextId = 100;
 const newId = () => nextId++;
+const passwordHashPrefix = "scrypt$";
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${passwordHashPrefix}${salt}$${hash}`;
+}
+function isHashedPassword(password) {
+  return typeof password === "string" && /^scrypt\$[a-f\d]{32}\$[a-f\d]{128}$/i.test(password);
+}
+function verifyPassword(storedPassword, candidatePassword) {
+  if (typeof storedPassword !== "string" || typeof candidatePassword !== "string") return false;
+  if (!isHashedPassword(storedPassword)) return storedPassword === candidatePassword;
+  const [, salt, hash] = storedPassword.split("$");
+  const expected = Buffer.from(hash, "hex");
+  const actual = crypto.scryptSync(candidatePassword, salt, expected.length);
+  return crypto.timingSafeEqual(actual, expected);
+}
 
 let coverageAreas = [
   { id: 1, name: "Carmen Hub", barangay: "Carmen", city: "Cagayan de Oro", district: "first_district", is_coastal_riverfront: false, description: "Low-lying residential and school areas.", is_active: true, created_at: now() },
@@ -155,6 +172,13 @@ users.forEach((user) => {
   if (user.role === "commuter") user.role = "civilian";
   if (user.profile_completed === undefined) user.profile_completed = false;
 });
+let startupStateChanged = false;
+users.forEach((user) => {
+  if (typeof user.password === "string" && !isHashedPassword(user.password)) {
+    user.password = hashPassword(user.password);
+    startupStateChanged = true;
+  }
+});
 const removedDemoAccountIds = [];
 if (process.env.DISABLE_DEMO_ACCOUNTS === "true") {
   const demoAccountEmails = new Set(["admin@floodflow.local", "commuter@floodflow.local"]);
@@ -162,6 +186,7 @@ if (process.env.DISABLE_DEMO_ACCOUNTS === "true") {
   removedDemoAccountIds.push(...demoAccounts.map((user) => user.id));
   users = users.filter((user) => !demoAccountEmails.has(user.email.toLocaleLowerCase("en")));
 }
+if (removedDemoAccountIds.length) startupStateChanged = true;
 if (persistedStreetState) streets = JSON.parse(persistedStreetState.streets_json);
 else if (persistedState) {
   const saved = JSON.parse(persistedState.state_json);
@@ -174,11 +199,37 @@ function saveAppState(saveStreets = false) {
   if (saveStreets) database.prepare("INSERT INTO street_state (id, streets_json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET streets_json = excluded.streets_json").run(JSON.stringify(streets));
 }
 
+const configuredAdminEmail = String(process.env.ADMIN_EMAIL || "").trim();
+const configuredAdminPassword = process.env.ADMIN_PASSWORD || "";
+if (configuredAdminEmail && configuredAdminPassword) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configuredAdminEmail)) throw new Error("ADMIN_EMAIL must be a valid email address.");
+  if (configuredAdminPassword.length < 16 || configuredAdminPassword.length > 72) throw new Error("ADMIN_PASSWORD must contain 16 to 72 characters.");
+  const existingAdmin = users.find((user) => user.email.toLowerCase() === configuredAdminEmail.toLowerCase());
+  if (existingAdmin && existingAdmin.role !== "admin") {
+    throw new Error("ADMIN_EMAIL already belongs to a non-admin account. Configure a different admin email.");
+  }
+  if (!existingAdmin) {
+    users.push({
+      id: newId(),
+      name: "FloodFlow Admin",
+      email: configuredAdminEmail,
+      password: hashPassword(configuredAdminPassword),
+      role: "admin",
+      coverage_area_id: coverageAreas[0]?.id ?? null,
+      profile_completed: true,
+      created_at: now(),
+    });
+    startupStateChanged = true;
+  }
+} else if (configuredAdminEmail || configuredAdminPassword) {
+  console.error("Set both ADMIN_EMAIL and ADMIN_PASSWORD to provision the administrator account.");
+}
+
 if (removedDemoAccountIds.length) {
   const deleteProfilePhoto = database.prepare("DELETE FROM photos WHERE entity_type = 'profile' AND entity_id = ?");
   removedDemoAccountIds.forEach((id) => deleteProfilePhoto.run(id));
-  saveAppState();
 }
+if (startupStateChanged) saveAppState();
 
 app.use((req, res, next) => {
   if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method) && req.path.startsWith("/api/")) {
@@ -335,10 +386,11 @@ function deletePhoto(entityType, entityId, photoId) {
 app.post("/api/auth/register", (req, res) => {
   const { name, email, password, coverage_area_id } = req.body;
   if (!name || name.length < 2 || !email || !password || password.length < 8) return bad(res, 400, "Bad Request", "Validation failed.");
+  if (configuredAdminEmail && email.toLowerCase() === configuredAdminEmail.toLowerCase()) return bad(res, 409, "Conflict", "This email is reserved for the administrator account.");
   if (users.some((u) => u.email.toLowerCase() === email.toLowerCase())) return bad(res, 409, "Conflict", "An account with that email already exists.");
   const selectedArea = coverage_area_id ? findCoverage(coverage_area_id) : null;
   if (coverage_area_id && (!selectedArea || !selectedArea.is_active)) return bad(res, 400, "Bad Request", "Choose an active coverage area.");
-  const user = { id: newId(), name, email, password, role: "civilian", coverage_area_id: selectedArea?.id ?? null, profile_completed: false, created_at: now() };
+  const user = { id: newId(), name, email, password: hashPassword(password), role: "civilian", coverage_area_id: selectedArea?.id ?? null, profile_completed: false, created_at: now() };
   users.push(user);
   const token = crypto.randomBytes(24).toString("hex");
   tokens.set(token, user);
@@ -346,23 +398,27 @@ app.post("/api/auth/register", (req, res) => {
   addNotification({ userId: user.id, type: "account_created", title: "Welcome to FloodFlow", description: "Your account is ready. Complete your profile to continue.", page: "profile", entityId: user.id });
   res.status(201).json({ token, user: publicUser(user) });
 });
+app.get("/api/auth/config", (req, res) => {
+  res.json({ password_recovery_enabled: process.env.DISABLE_PASSWORD_RECOVERY !== "true" });
+});
 app.post("/api/auth/login", (req, res) => {
-  const user = users.find((u) => u.email.toLowerCase() === String(req.body.email || "").toLowerCase() && u.password === req.body.password);
-  if (!user) return bad(res, 401, "Unauthorized", "Invalid email or password.");
+  const user = users.find((u) => u.email.toLowerCase() === String(req.body.email || "").toLowerCase());
+  if (!user || !verifyPassword(user.password, req.body.password)) return bad(res, 401, "Unauthorized", "Invalid email or password.");
   const token = crypto.randomBytes(24).toString("hex");
   tokens.set(token, user);
   addNotification({ adminOnly: true, type: "sign_in", title: "Account signed in", description: `${user.name} (${user.role}) signed in.`, page: "users", entityId: user.id });
   res.json({ token, user: publicUser(user) });
 });
 app.post("/api/auth/forgot-password", (req, res) => {
+  if (process.env.DISABLE_PASSWORD_RECOVERY === "true") return bad(res, 403, "Forbidden", "Password recovery is disabled for this deployment.");
   const email = String(req.body.email || "").trim();
   const newPassword = typeof req.body.new_password === "string" ? req.body.new_password : "";
   if (!email) return bad(res, 400, "Bad Request", "Email is required.");
   if (newPassword.length < 8 || newPassword.length > 72) return bad(res, 400, "Bad Request", "The new password must contain 8 to 72 characters.");
   const user = users.find((item) => item.email.toLowerCase() === email.toLowerCase());
   if (!user) return bad(res, 404, "Not Found", "No account exists with that email.");
-  if (user.password === newPassword) return bad(res, 400, "Bad Request", "The new password must be different from the current password.");
-  user.password = newPassword;
+  if (verifyPassword(user.password, newPassword)) return bad(res, 400, "Bad Request", "The new password must be different from the current password.");
+  user.password = hashPassword(newPassword);
   for (const [token, tokenUser] of tokens) {
     if (tokenUser.id === user.id) tokens.delete(token);
   }
@@ -376,10 +432,10 @@ app.get("/api/users/me", auth, (req, res) => res.json(publicUser(req.user)));
 app.patch("/api/users/me/password", auth, (req, res) => {
   const currentPassword = typeof req.body.current_password === "string" ? req.body.current_password : "";
   const newPassword = typeof req.body.new_password === "string" ? req.body.new_password : "";
-  if (currentPassword !== req.user.password) return bad(res, 400, "Bad Request", "The current password is incorrect.");
+  if (!verifyPassword(req.user.password, currentPassword)) return bad(res, 400, "Bad Request", "The current password is incorrect.");
   if (newPassword.length < 8 || newPassword.length > 72) return bad(res, 400, "Bad Request", "The new password must contain 8 to 72 characters.");
-  if (newPassword === currentPassword) return bad(res, 400, "Bad Request", "The new password must be different from the current password.");
-  req.user.password = newPassword;
+  if (verifyPassword(req.user.password, newPassword)) return bad(res, 400, "Bad Request", "The new password must be different from the current password.");
+  req.user.password = hashPassword(newPassword);
   for (const [token, user] of tokens) {
     if (user.id === req.user.id) tokens.delete(token);
   }
