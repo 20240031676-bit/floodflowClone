@@ -790,10 +790,10 @@ async function mapPage() {
     if (tileErrors >= 2 && !fallbackStarted) {
       fallbackStarted = true;
       map.removeLayer(primaryTiles);
-      const fallbackTiles = L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
+      const fallbackTiles = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
         maxZoom: 19,
-        subdomains: "abcd",
-        attribution: '&copy; OpenStreetMap contributors &copy; CARTO',
+        subdomains: "abc",
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>',
       }).addTo(map);
       fallbackTiles.on("tileerror", () => {
         document.getElementById("basemap-status").innerHTML = 'Map tiles are blocked by this browser or network. FloodFlow street markers and report details are still available. <a href="https://www.openstreetmap.org/#map=12/8.48/124.65" target="_blank" rel="noreferrer">Open the map separately</a>.';

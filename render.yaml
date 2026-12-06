@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: floodflow-cdo
+    runtime: node
+    plan: free
+    branch: frontend
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: 22.13.0

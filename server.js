@@ -42,9 +42,12 @@ app.get("/map-tiles/:z/:x/:y.png", async (req, res) => {
     return res.status(400).json({ error: "Invalid map tile coordinates." });
   }
   const tileCount = 2 ** zoom;
-  const longitude = ((tileX + 0.5) / tileCount) * 360 - 180;
-  const latitude = Math.atan(Math.sinh(Math.PI * (1 - 2 * (tileY + 0.5) / tileCount))) * (180 / Math.PI);
-  if (latitude < 8.1 || latitude > 8.8 || longitude < 124.2 || longitude > 125.1) {
+  const longitudeWest = (tileX / tileCount) * 360 - 180;
+  const longitudeEast = ((tileX + 1) / tileCount) * 360 - 180;
+  const latitudeAtTileY = (tileY) => Math.atan(Math.sinh(Math.PI * (1 - 2 * tileY / tileCount))) * (180 / Math.PI);
+  const latitudeNorth = latitudeAtTileY(tileY);
+  const latitudeSouth = latitudeAtTileY(tileY + 1);
+  if (longitudeEast < 124.2 || longitudeWest > 125.1 || latitudeNorth < 8.1 || latitudeSouth > 8.8) {
     return res.status(404).json({ error: "Map tiles are only available for the Cagayan de Oro area." });
   }
   const key = `${zoom}/${tileX}/${tileY}`;

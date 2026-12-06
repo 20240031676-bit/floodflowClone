@@ -1,6 +1,6 @@
-# FloodFlowWorkProgress
+# FloodFlow CDO
 
-Working site and activation guide for FloodFlow CDO. The runnable application source is maintained in [DannRoa/FloodFlowCDO](https://github.com/DannRoa/FloodFlowCDO); this repository currently contains the project README.
+Community flood reporting website and API for Cagayan de Oro.
 
 ## Requirements
 
@@ -10,11 +10,11 @@ Working site and activation guide for FloodFlow CDO. The runnable application so
 
 ## Run locally
 
-1. Clone the application source repository and open its folder:
+1. Clone this repository and open its folder:
 
    ```sh
-   git clone https://github.com/DannRoa/FloodFlowCDO.git
-   cd FloodFlowCDO
+   git clone https://github.com/20240031676-bit/floodflowClone.git
+   cd floodflowClone
    ```
 
 2. Install dependencies:
@@ -30,6 +30,8 @@ Working site and activation guide for FloodFlow CDO. The runnable application so
    ```
 
 4. Open [http://localhost:3000](http://localhost:3000) in a browser.
+
+For development with automatic server restarts when files change, run `npm run dev`.
 
 The server creates its SQLite database automatically at `data/floodflow.sqlite` on first run. Keep the `data` directory writable. Database files are ignored by Git.
 
@@ -70,11 +72,13 @@ Then open `http://localhost:8080`.
   npm test
   ```
 
-The map uses OpenStreetMap tiles, with an alternate basemap if the primary tiles fail. Directions use the OSRM routing service; both require internet access. Location sharing also requires browser location permission.
+The map uses OpenStreetMap tiles through the server, with a direct OpenStreetMap tile fallback if the proxy fails. Directions use the OSRM routing service; both require internet access. Location sharing also requires browser location permission.
 
-## Deployment note
+## Deploy to Render
 
-`npm start` runs the application server; it does not publish the site to GitHub Pages. Deploy the Node.js server to a host that supports Node.js 22.13+ and persistent writable storage for SQLite. Configure `PORT` and `FLOODFLOW_DB_PATH` as needed. Do not expose the demo accounts or the current password-recovery flow to the public internet without replacing them with secure production authentication and verified recovery.
+The included [render.yaml](render.yaml) defines a free Render web service from the `frontend` branch. Sign in to Render, create a new Blueprint, and connect this repository. Render will install dependencies with `npm ci` and start the app with `npm start`.
+
+The free service uses an ephemeral filesystem, so SQLite data can be lost when the service restarts or deploys. Use persistent storage before relying on it for real reports or accounts. Do not expose the demo accounts or the current password-recovery flow to the public internet without replacing them with secure production authentication and verified recovery.
 
 ## Street data
 
