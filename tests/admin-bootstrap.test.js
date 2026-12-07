@@ -95,9 +95,11 @@ test("configured administrator is provisioned with a hashed password and recover
   assert.equal(rotatedPasswordLogin.status, 200);
 
   const database = new DatabaseSync(databasePath);
-  const state = JSON.parse(database.prepare("SELECT state_json FROM app_state WHERE id = 1").get().state_json);
+  const users = database.prepare("SELECT id, email, password, role FROM users ORDER BY id").all();
   database.close();
-  assert.equal(state.users.length, 1);
-  assert.match(state.users[0].password, /^scrypt\$/);
-  assert.notEqual(state.users[0].password, process.env.ADMIN_PASSWORD);
+  assert.equal(users.length, 1);
+  assert.equal(users[0].email, process.env.ADMIN_EMAIL);
+  assert.equal(users[0].role, "admin");
+  assert.match(users[0].password, /^scrypt\$/);
+  assert.notEqual(users[0].password, process.env.ADMIN_PASSWORD);
 });

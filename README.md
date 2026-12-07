@@ -46,6 +46,12 @@ For development with automatic server restarts when files change, run `npm run d
 
 The server creates its SQLite database automatically at `data/floodflow.sqlite` on first run. Keep the `data` directory writable. Database files are ignored by Git.
 
+FloodFlow stores users, streets, reports, requests, advisories, notifications,
+and coverage areas in separate SQLite tables. Existing installations are
+migrated from the legacy JSON snapshot tables automatically. See the
+[database layout and migration notes](docs/database.md) for the table map and
+backup guidance.
+
 ### Local administrator login
 
 For local development only, a new database includes a seeded administrator:

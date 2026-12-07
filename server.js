@@ -3,28 +3,12 @@ const swaggerUi = require("swagger-ui-express");
 const YAML = require("yamljs");
 const path = require("path");
 const crypto = require("crypto");
-const { DatabaseSync } = require("node:sqlite");
+const { database, hasPersistedState, loadPersistedState, savePersistedState } = require("./src/database");
+const defaultStreets = require("./src/database/default-streets");
 
 // Server, database, and static asset setup
 const app = express();
 const port = process.env.PORT || 3000;
-const database = new DatabaseSync(process.env.FLOODFLOW_DB_PATH || path.join(__dirname, "data", "floodflow.sqlite"));
-database.exec(`
-  PRAGMA journal_mode = WAL;
-  CREATE TABLE IF NOT EXISTS app_state (id INTEGER PRIMARY KEY CHECK (id = 1), state_json TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS street_state (id INTEGER PRIMARY KEY CHECK (id = 1), streets_json TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS photos (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    entity_type TEXT NOT NULL,
-    entity_id INTEGER NOT NULL,
-    owner_id INTEGER NOT NULL,
-    filename TEXT NOT NULL,
-    mime_type TEXT NOT NULL,
-    data BLOB NOT NULL,
-    created_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS photos_entity_idx ON photos(entity_type, entity_id);
-`);
 app.use(express.json({ limit: "8mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 app.use("/vendor/leaflet", express.static(path.join(__dirname, "node_modules", "leaflet", "dist")));
@@ -109,36 +93,7 @@ let users = [
   { id: 2, name: "Demo Commuter", email: "commuter@floodflow.local", password: "commuter1234", role: "civilian", coverage_area_id: 1, profile_completed: false, created_at: now() },
 ];
 
-let streets = [
-  { id: 1, name: "Villarin Street", coverage_area_id: 1, latitude: 8.4834, longitude: 124.6431, connected_street_ids: [], is_active: true, created_at: now(), flood_status: null },
-  { id: 2, name: "Max Suniel Street", coverage_area_id: 2, latitude: 8.4819, longitude: 124.6493, connected_street_ids: [], is_active: true, created_at: now(), flood_status: null },
-  { id: 3, name: "MacArthur Street", coverage_area_id: null, latitude: null, longitude: null, connected_street_ids: [], is_active: true, created_at: now(), flood_status: null },
-];
-
-for (const road of osmStreetCatalog.streets) {
-  const existing = streets.find((street) => street.name.toLocaleLowerCase("en") === road.name.toLocaleLowerCase("en"));
-  const imported = {
-    id: existing?.id ?? road.catalog_id,
-    name: road.name,
-    coverage_area_id: existing?.coverage_area_id ?? null,
-    latitude: road.latitude,
-    longitude: road.longitude,
-    segment_count: road.segment_count,
-    highway_types: road.highway_types,
-    way_ids: road.way_ids,
-    locations: road.locations,
-    attributes: road.attributes,
-    address: road.address,
-    osm_source: "OpenStreetMap",
-    catalog_id: road.catalog_id,
-    connected_street_ids: existing?.connected_street_ids ?? [],
-    is_active: existing?.is_active ?? true,
-    created_at: existing?.created_at ?? osmStreetCatalog.generated_at,
-    flood_status: null,
-  };
-  if (existing) Object.assign(existing, imported);
-  else streets.push(imported);
-}
+let streets = defaultStreets(osmStreetCatalog);
 
 let reports = [
   { id: 101, street_id: 1, reporter_id: 2, severity: "moderate", description: "Knee-deep water near the school gate.", observed_at: isoHours(-1), expires_at: "", is_active: true, status: "verified", verified_by: 1, verified_at: now(), verification_reason: "Confirmed by the barangay team.", resolved_at: null, created_at: isoHours(-1), updated_at: isoHours(-1) },
@@ -154,19 +109,19 @@ let assistanceRequests = [
 ];
 let notifications = [];
 
-const persistedState = database.prepare("SELECT state_json FROM app_state WHERE id = 1").get();
-const persistedStreetState = database.prepare("SELECT streets_json FROM street_state WHERE id = 1").get();
+const hadPersistedState = hasPersistedState();
+const persistedState = loadPersistedState();
+let seedStreetsInDatabase = !hadPersistedState || !persistedState?.streets.length;
 if (persistedState) {
-  const saved = JSON.parse(persistedState.state_json);
-  coverageAreas = saved.coverageAreas;
-  coverageAreaSuggestions = saved.coverageAreaSuggestions || [];
-  users = saved.users;
-  if (saved.streets) streets = saved.streets;
-  reports = saved.reports;
-  advisories = saved.advisories;
-  assistanceRequests = saved.assistanceRequests;
-  notifications = saved.notifications || [];
-  nextId = saved.nextId;
+  coverageAreas = persistedState.coverageAreas;
+  coverageAreaSuggestions = persistedState.coverageAreaSuggestions;
+  users = persistedState.users;
+  if (persistedState.streets.length) streets = persistedState.streets;
+  reports = persistedState.reports;
+  advisories = persistedState.advisories;
+  assistanceRequests = persistedState.assistanceRequests;
+  notifications = persistedState.notifications;
+  nextId = persistedState.nextId;
 }
 users.forEach((user) => {
   if (user.role === "commuter") user.role = "civilian";
@@ -187,16 +142,10 @@ if (process.env.DISABLE_DEMO_ACCOUNTS === "true") {
   users = users.filter((user) => !demoAccountEmails.has(user.email.toLocaleLowerCase("en")));
 }
 if (removedDemoAccountIds.length) startupStateChanged = true;
-if (persistedStreetState) streets = JSON.parse(persistedStreetState.streets_json);
-else if (persistedState) {
-  const saved = JSON.parse(persistedState.state_json);
-  if (saved.streets) database.prepare("INSERT INTO street_state (id, streets_json) VALUES (1, ?)").run(JSON.stringify(saved.streets));
-}
-
 function saveAppState(saveStreets = false) {
-  const state = { coverageAreas, coverageAreaSuggestions, users, reports, advisories, assistanceRequests, notifications, nextId };
-  database.prepare("INSERT INTO app_state (id, state_json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json").run(JSON.stringify(state));
-  if (saveStreets) database.prepare("INSERT INTO street_state (id, streets_json) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET streets_json = excluded.streets_json").run(JSON.stringify(streets));
+  savePersistedState({
+    coverageAreas, coverageAreaSuggestions, users, streets, reports, advisories, assistanceRequests, notifications, nextId,
+  }, saveStreets);
 }
 
 const configuredAdminEmail = String(process.env.ADMIN_EMAIL || "").trim();
@@ -232,7 +181,10 @@ if (removedDemoAccountIds.length) {
   const deleteProfilePhoto = database.prepare("DELETE FROM photos WHERE entity_type = 'profile' AND entity_id = ?");
   removedDemoAccountIds.forEach((id) => deleteProfilePhoto.run(id));
 }
-if (startupStateChanged) saveAppState();
+if (startupStateChanged || !hadPersistedState || seedStreetsInDatabase) {
+  saveAppState(seedStreetsInDatabase);
+  seedStreetsInDatabase = false;
+}
 
 app.use((req, res, next) => {
   if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method) && req.path.startsWith("/api/")) {
@@ -497,6 +449,9 @@ app.get("/api/users/:id", auth, admin, (req, res) => { const u = findUser(req.pa
 app.put("/api/users/:id", auth, admin, (req, res) => {
   const u = findUser(req.params.id);
   if (!u) return bad(res, 404, "Not Found", "Resource not found.");
+  if (req.body.email !== undefined && users.some((user) => user.id !== u.id && user.email.toLowerCase() === String(req.body.email).toLowerCase())) {
+    return bad(res, 409, "Conflict", "An account with that email already exists.");
+  }
   const fields = ["name", "email", "role", "coverage_area_id"];
   for (const field of fields) if (req.body[field] !== undefined) u[field] = req.body[field];
   if (!new Set(["civilian", "responder", "admin"]).has(u.role)) return bad(res, 400, "Bad Request", "Invalid user role.");

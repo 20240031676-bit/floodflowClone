@@ -5,7 +5,7 @@ const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 const test = require("node:test");
 
-test("disabled demo accounts are removed from persisted state and cannot sign in", async (t) => {
+test("disabled demo accounts are removed from normalized storage and cannot sign in", async (t) => {
   const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "floodflow-"));
   const databasePath = path.join(temporaryDirectory, "test.sqlite");
   const seededState = {
@@ -53,7 +53,8 @@ test("disabled demo accounts are removed from persisted state and cannot sign in
   }
 
   const persistedDatabase = new DatabaseSync(databasePath);
-  const savedState = JSON.parse(persistedDatabase.prepare("SELECT state_json FROM app_state WHERE id = 1").get().state_json);
+  const savedUsers = persistedDatabase.prepare("SELECT email FROM users ORDER BY id").all();
+  assert.equal(persistedDatabase.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_state'").get(), undefined);
   persistedDatabase.close();
-  assert.deepEqual(savedState.users, []);
+  assert.deepEqual(savedUsers, []);
 });
