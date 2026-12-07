@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "migrate:mongodb": "node scripts/migrate-sqlite-to-mongodb.js"
   },
   "keywords": ["flood", "express", "openapi", "cagayan-de-oro"],
   "author": "",
@@ -19,6 +20,7 @@
     "express": "^5.3.0",
     "leaflet": "^1.9.4",
     "swagger-ui-express": "^5.0.1",
-    "yamljs": "^0.3.0"
+    "yamljs": "^0.3.0",
+    "mongodb": "^6.20.0"
   }
 }

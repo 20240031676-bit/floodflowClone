@@ -11,7 +11,7 @@ is available at [floodflow-cdo.onrender.com](https://floodflow-cdo.onrender.com)
 The write-up is a draft for the course submission. Complete its instructor, date,
 member-profile, and schedule details, replace the MongoDB screenshot placeholders
 with genuine evidence, and update the table of contents in Word before submitting.
-MongoDB is not integrated into the hosted application; the live app uses SQLite.
+The repository includes an idempotent SQLite-to-MongoDB migration for moving the hosted data store.
 
 ## Requirements
 
@@ -44,7 +44,20 @@ MongoDB is not integrated into the hosted application; the live app uses SQLite.
 
 For development with automatic server restarts when files change, run `npm run dev`.
 
-The server creates its SQLite database automatically at `data/floodflow.sqlite` on first run. Keep the `data` directory writable. Database files are ignored by Git.
+The source database is SQLite at `data/floodflow.sqlite`. Keep the `data` directory writable while exporting or migrating. Database files are ignored by Git.
+
+### Migrate to MongoDB
+
+Stop the application, set the target connection string, and run:
+
+```sh
+MONGODB_URI='mongodb+srv://USER:PASSWORD@CLUSTER/floodflow' npm run migrate:mongodb
+```
+
+Use `FLOODFLOW_DB_PATH` for a different SQLite backup and `MONGODB_DATABASE`
+for the target database. The command upserts every record by its original ID,
+copies photo binary data, recreates common indexes, prints source/target counts,
+and leaves SQLite unchanged.
 
 FloodFlow stores users, streets, reports, requests, advisories, notifications,
 and coverage areas in separate SQLite tables. Existing installations are

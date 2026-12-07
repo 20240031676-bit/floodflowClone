@@ -1,4 +1,4 @@
-# SQLite database layout
+# Database layout and migration
 
 FloodFlow uses SQLite as its persistent store. The database is created at
 `data/floodflow.sqlite` by default; `FLOODFLOW_DB_PATH` can point to another
@@ -39,3 +39,11 @@ remain in `photos`.
 Back up the SQLite database while the server is stopped, or use SQLite's backup
 API so the WAL contents are included. Keep backups private because they contain
 personal information, password hashes, and user-uploaded photos.
+
+## MongoDB migration
+
+`npm run migrate:mongodb` exports every normalized SQLite table to a MongoDB
+collection with the same name. Documents retain their original numeric `id` and
+also receive `_legacy_id` for stable, repeatable upserts. JSON text columns are
+copied unchanged, and `photos.data` is stored as BSON binary. The migration
+does not delete or modify SQLite and can be rerun after a partial migration.
