@@ -3,7 +3,7 @@ function cachedUser() {
   try { return JSON.parse(localStorage.getItem("ff_user") || "null"); }
   catch { localStorage.removeItem("ff_user"); return null; }
 }
-const state = { token: localStorage.getItem("ff_token"), user: cachedUser(), profilePhoto: null, unreadNotifications: 0, locationWatchId: null, locationRequestId: null, routeTarget: null, myLocation: null, page: "overview", streetFilter: null, register: false, forgotPassword: false, pendingVerificationEmail: null, loginAttempts: 0, selectedStreetId: null, selectedReportId: null, mapStreetsCache: null, mapStreetsRequest: null, mapStreetsVersion: 0 };
+const state = { token: localStorage.getItem("ff_token"), user: cachedUser(), profilePhoto: null, unreadNotifications: 0, locationWatchId: null, locationRequestId: null, routeTarget: null, myLocation: null, page: "overview", streetFilter: null, register: false, forgotPassword: false, pendingVerificationEmail: localStorage.getItem("ff_pending_verification_email"), loginAttempts: 0, selectedStreetId: null, selectedReportId: null, mapStreetsCache: null, mapStreetsRequest: null, mapStreetsVersion: 0 };
 const app = document.getElementById("app");
 const modalRoot = document.getElementById("modal-root");
 
@@ -233,7 +233,7 @@ function verificationPendingView() {
         </div>
       </section>
     </main>`;
-  document.getElementById("auth-switch").onclick = () => { state.pendingVerificationEmail = null; state.register = false; state.forgotPassword = false; authView(); };
+  document.getElementById("auth-switch").onclick = () => { state.pendingVerificationEmail = null; localStorage.removeItem("ff_pending_verification_email"); state.register = false; state.forgotPassword = false; authView(); };
   document.getElementById("resend-verification").onclick = async () => {
     try {
       const result = await api("/auth/resend-verification", { method:"POST", body:JSON.stringify({ email: state.pendingVerificationEmail }) });
@@ -324,6 +324,8 @@ function authView() {
       invalidateMapStreets();
       state.token = result.token;
       state.user = result.user;
+      state.pendingVerificationEmail = null;
+      localStorage.removeItem("ff_pending_verification_email");
       localStorage.setItem("ff_token", state.token);
       cacheUser(state.user);
       appView();
@@ -361,6 +363,7 @@ function authView() {
         const result = await api("/auth/register", { method:"POST", body:JSON.stringify(body) });
         if (result.verification_required) {
           state.pendingVerificationEmail = result.email;
+          localStorage.setItem("ff_pending_verification_email", result.email);
           state.register = false;
           authView();
           toast(result.message);
@@ -376,6 +379,13 @@ function authView() {
         await signIn(body.email, body.password);
       }
     } catch (error) {
+      if (!state.register && !state.forgotPassword && error.status === 403 && body.email) {
+        state.pendingVerificationEmail = body.email.trim();
+        localStorage.setItem("ff_pending_verification_email", state.pendingVerificationEmail);
+        authView();
+        toast(error.message);
+        return;
+      }
       if (state.register && error.status === 409) showFieldError("email", "An account with this email already exists.");
       toast(error.message);
     }

@@ -57,10 +57,16 @@ test("password reset rejects the old password and accepts the new password", asy
   process.env.BREVO_SENDER_EMAIL = "floodflow@gmail.com";
   const originalFetch = global.fetch;
   let emailedPassword = "";
+  let verificationEmailCount = 0;
   global.fetch = async (url, options = {}) => {
     if (String(url).includes("api.brevo.com")) {
-      const message = JSON.parse(options.body).textContent;
-      emailedPassword = message.match(/Temporary password: (\S+)/)[1];
+      const email = JSON.parse(options.body);
+      if (email.subject.includes("temporary password")) {
+        emailedPassword = email.textContent.match(/Temporary password: (\S+)/)[1];
+      } else if (email.subject.includes("Verify your FloodFlow email")) {
+        verificationEmailCount += 1;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
       return new Response(JSON.stringify({ messageId: "test" }), { status: 201, headers: { "Content-Type": "application/json" } });
     }
     return originalFetch(url, options);
@@ -73,7 +79,58 @@ test("password reset rejects the old password and accepts the new password", asy
     body: JSON.stringify({ email: "commuter@floodflow.local" }),
   });
   assert.equal(forgotReset.status, 200);
+  const knownEmailReset = await forgotReset.json();
   assert.match(emailedPassword, /^(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/);
   assert.equal((await login("commuter5678")).status, 401);
   assert.equal((await login(emailedPassword)).status, 200);
+
+  const registerRequest = () => fetch(`${baseUrl}/api/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Test User", email: "test-user@example.test", password: "Testpass1!" }),
+  });
+  const concurrentRegistrations = await Promise.all([registerRequest(), registerRequest()]);
+  assert.deepEqual(concurrentRegistrations.map((response) => response.status).sort(), [201, 409]);
+  assert.equal(verificationEmailCount, 1);
+  const unverifiedLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "test-user@example.test", password: "Testpass1!" }),
+  });
+  assert.equal(unverifiedLogin.status, 403);
+
+  const resendVerification = () => fetch(`${baseUrl}/api/auth/resend-verification`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "test-user@example.test" }),
+  });
+  const resendResponses = await Promise.all([resendVerification(), resendVerification()]);
+  assert.deepEqual(resendResponses.map((response) => response.status), [200, 200]);
+  const knownResendResponse = await resendResponses[0].json();
+  const unknownResendResponse = await fetch(`${baseUrl}/api/auth/resend-verification`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "unknown-verification@example.test" }),
+  });
+  assert.deepEqual(await unknownResendResponse.json(), knownResendResponse);
+  assert.equal((await resendVerification()).status, 429);
+
+  const unknownEmailReset = await fetch(`${baseUrl}/api/auth/forgot-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "unknown@example.test" }),
+  });
+  assert.equal(unknownEmailReset.status, 200);
+  assert.deepEqual(await unknownEmailReset.json(), knownEmailReset);
+
+  const throttledEmail = "rate-limit@example.test";
+  const resetUnknownEmail = () => fetch(`${baseUrl}/api/auth/forgot-password`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: throttledEmail }),
+  });
+  await resetUnknownEmail();
+  await resetUnknownEmail();
+  await resetUnknownEmail();
+  assert.equal((await resetUnknownEmail()).status, 429);
 });

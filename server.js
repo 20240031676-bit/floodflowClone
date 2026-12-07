@@ -25,6 +25,7 @@ const defaultStreets = require("./src/database/default-streets");
 
 // Server, database, and static asset setup
 const app = express();
+app.set("trust proxy", 1);
 const port = process.env.PORT || 3000;
 app.use(express.json({ limit: "8mb" }));
 app.use(express.static(path.join(__dirname, "public")));
@@ -322,6 +323,32 @@ app.use((req, res, next) => {
 
 // Authentication and access-control helpers
 const tokens = new Map();
+const pendingRegistrations = new Set();
+const emailActionRateLimits = new Map();
+function allowEmailAction(req, email) {
+  const timestamp = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const keys = [
+    { key: `ip:${req.ip || req.socket.remoteAddress || "unknown"}`, limit: 20 },
+    { key: `email:${email.toLocaleLowerCase("en")}`, limit: 3 },
+  ];
+  const buckets = keys.map(({ key, limit }) => {
+    const bucket = emailActionRateLimits.get(key);
+    return { key, limit, bucket: bucket && timestamp < bucket.expiresAt ? bucket : null };
+  });
+  if (buckets.some(({ bucket, limit }) => bucket && bucket.count >= limit)) return false;
+  buckets.forEach(({ key, bucket }) => {
+    const current = bucket || { count: 0, expiresAt: timestamp + windowMs };
+    current.count += 1;
+    emailActionRateLimits.set(key, current);
+  });
+  if (emailActionRateLimits.size > 10000) {
+    for (const [key, bucket] of emailActionRateLimits) {
+      if (timestamp >= bucket.expiresAt) emailActionRateLimits.delete(key);
+    }
+  }
+  return true;
+}
 function publicUser(u) {
   if (!u) return null;
   const { password, email_verification_token, email_verification_expires_at, ...safe } = u;
@@ -465,25 +492,32 @@ function deletePhoto(entityType, entityId, photoId) {
 // Authentication and password-management routes
 app.post("/api/auth/register", async (req, res) => {
   const name = typeof req.body.name === "string" ? capitalizePersonName(req.body.name) : req.body.name;
-  const { email, password, coverage_area_id } = req.body;
-  if (!name || name.length < 2 || !email || !password || password.length < 8) return bad(res, 400, "Bad Request", "Validation failed.");
-  if (configuredAdminEmail && email.toLowerCase() === configuredAdminEmail.toLowerCase()) return bad(res, 409, "Conflict", "This email is reserved for the administrator account.");
-  if (users.some((u) => u.email.toLowerCase() === email.toLowerCase())) return bad(res, 409, "Conflict", "An account with that email already exists.");
+  const email = typeof req.body.email === "string" ? req.body.email.trim() : "";
+  const { password, coverage_area_id } = req.body;
+  if (!name || name.length < 2 || !email || email.length > 254 || !password || password.length < 8) return bad(res, 400, "Bad Request", "Validation failed.");
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return bad(res, 400, "Bad Request", "Enter a valid email address.");
+  const emailKey = email.toLocaleLowerCase("en");
+  if (configuredAdminEmail && emailKey === configuredAdminEmail.toLocaleLowerCase("en")) return bad(res, 409, "Conflict", "This email is reserved for the administrator account.");
+  if (users.some((u) => u.email.toLocaleLowerCase("en") === emailKey) || pendingRegistrations.has(emailKey)) return bad(res, 409, "Conflict", "An account with that email already exists.");
   if (!isSignupPassword(password)) return bad(res, 400, "Bad Request", "Password must be at least 8 characters and include a number and a special character.");
   const selectedArea = coverage_area_id ? findCoverage(coverage_area_id) : null;
   if (coverage_area_id && (!selectedArea || !selectedArea.is_active)) return bad(res, 400, "Bad Request", "Choose an active coverage area.");
+  if (!allowEmailAction(req, emailKey)) return bad(res, 429, "Too Many Requests", "Too many email requests. Try again later.");
   const user = { id: newId(), name, email, password: hashPassword(password), role: "civilian", coverage_area_id: selectedArea?.id ?? null, profile_completed: false, created_at: now() };
   const verificationToken = issueEmailVerification(user);
+  pendingRegistrations.add(emailKey);
   try {
     await sendVerificationEmail(user.email, `${appBaseUrl(req)}/verify-email?token=${verificationToken}`);
+    users.push(user);
+    addNotification({ adminOnly: true, type: "account_created", title: "New account", description: `${user.name} registered and still needs to verify their email.`, page: "users", entityId: user.id });
+    res.status(201).json({ verification_required: true, email: user.email, message: "Check your email and open the verification link before signing in." });
   } catch (error) {
     console.error(error.message);
     if (error.status === 503) return bad(res, 503, "Service Unavailable", "Verification email is not configured yet.");
     return bad(res, 502, "Bad Gateway", "The verification email could not be sent. Try again later.");
+  } finally {
+    pendingRegistrations.delete(emailKey);
   }
-  users.push(user);
-  addNotification({ adminOnly: true, type: "account_created", title: "New account", description: `${user.name} registered and still needs to verify their email.`, page: "users", entityId: user.id });
-  res.status(201).json({ verification_required: true, email: user.email, message: "Check your email and open the verification link before signing in." });
 });
 app.get("/api/auth/config", (req, res) => {
   res.json({ password_recovery_enabled: process.env.DISABLE_PASSWORD_RECOVERY !== "true" });
@@ -500,32 +534,35 @@ app.post("/api/auth/login", (req, res) => {
 app.post("/api/auth/forgot-password", async (req, res) => {
   if (process.env.DISABLE_PASSWORD_RECOVERY === "true") return bad(res, 403, "Forbidden", "Password recovery is disabled for this deployment.");
   const email = String(req.body.email || "").trim();
-  if (configuredAdminEmail && email.toLowerCase() === configuredAdminEmail.toLowerCase()) {
-    return bad(res, 403, "Forbidden", "The administrator password is managed in the service environment.");
-  }
   if (!email) return bad(res, 400, "Bad Request", "Email is required.");
-  const user = users.find((item) => item.email.toLowerCase() === email.toLowerCase());
-  if (!user) return bad(res, 404, "Not Found", "No account exists with that email.");
-  if (user.email_verified === false) return bad(res, 403, "Forbidden", "Verify your email before resetting your password.");
+  if (email.length > 254) return bad(res, 400, "Bad Request", "Enter a valid email address.");
+  if (!allowEmailAction(req, email)) return bad(res, 429, "Too Many Requests", "Too many email requests. Try again later.");
+  const genericMessage = "If the account is eligible, password-reset instructions will be emailed.";
+  if (configuredAdminEmail && email.toLocaleLowerCase("en") === configuredAdminEmail.toLocaleLowerCase("en")) return res.json({ updated: true, message: genericMessage });
+  const user = users.find((item) => item.email.toLocaleLowerCase("en") === email.toLocaleLowerCase("en"));
+  if (!user || user.email_verified === false) return res.json({ updated: true, message: genericMessage });
   const temporaryPassword = generateTemporaryPassword();
   try {
     await sendTemporaryPasswordEmail(user.email, temporaryPassword, appBaseUrl(req));
   } catch (error) {
     console.error(error.message);
-    if (error.status === 503) return bad(res, 503, "Service Unavailable", "Password email is not configured yet.");
-    return bad(res, 502, "Bad Gateway", "The temporary password could not be emailed. Try again later.");
+    return res.json({ updated: true, message: genericMessage });
   }
   user.password = hashPassword(temporaryPassword);
   for (const [token, tokenUser] of tokens) {
     if (tokenUser.id === user.id) tokens.delete(token);
   }
   addNotification({ userId: user.id, type: "password_reset", title: "Password reset", description: "A temporary password was emailed to you. Sign in and change it from your profile.", page: "profile", entityId: user.id });
-  res.json({ updated: true, message: "A temporary password was sent to your email. Sign in with that password." });
+  res.json({ updated: true, message: genericMessage });
 });
 app.post("/api/auth/resend-verification", async (req, res) => {
   const email = String(req.body.email || "").trim();
-  const user = users.find((item) => item.email.toLowerCase() === email.toLowerCase());
-  if (!user || user.email_verified !== false) return res.json({ message: "If this account is waiting for verification, a new link was sent." });
+  if (!email) return bad(res, 400, "Bad Request", "Email is required.");
+  if (email.length > 254) return bad(res, 400, "Bad Request", "Enter a valid email address.");
+  if (!allowEmailAction(req, email)) return bad(res, 429, "Too Many Requests", "Too many email requests. Try again later.");
+  const genericMessage = "If the account is waiting for verification, a link will be sent.";
+  const user = users.find((item) => item.email.toLocaleLowerCase("en") === email.toLocaleLowerCase("en"));
+  if (!user || user.email_verified !== false) return res.json({ message: genericMessage });
   const previousToken = user.email_verification_token;
   const previousExpiry = user.email_verification_expires_at;
   const verificationToken = issueEmailVerification(user);
@@ -535,10 +572,9 @@ app.post("/api/auth/resend-verification", async (req, res) => {
     user.email_verification_token = previousToken;
     user.email_verification_expires_at = previousExpiry;
     console.error(error.message);
-    if (error.status === 503) return bad(res, 503, "Service Unavailable", "Verification email is not configured yet.");
-    return bad(res, 502, "Bad Gateway", "The verification email could not be sent. Try again later.");
+    return res.json({ message: genericMessage });
   }
-  res.json({ message: "A new verification email was sent." });
+  res.json({ message: genericMessage });
 });
 app.get("/verify-email", (req, res) => {
   const hash = verificationTokenHash(req.query.token || "");
