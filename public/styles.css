@@ -19,7 +19,8 @@ body { margin: 0; min-height: 100vh; font-family: Inter, ui-sans-serif, system-u
 .brand { display: flex; align-items: center; gap: 11px; padding: 4px 8px 28px; font-weight: 800; letter-spacing: -.4px; }
 .brand-home { display: grid; flex: 0 0 42px; width: 42px; height: 42px; place-items: center; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; }
 .brand-home:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; border-radius: 8px; }
-.brand-mark { width: 42px; height: 42px; border-radius: 14px; display: grid; place-items: center; color: white; background: linear-gradient(145deg, #54c6d1, #277da1); box-shadow: 0 10px 24px rgba(39,125,161,.26); }
+.brand-mark { width: 42px; height: 42px; display: grid; place-items: center; }
+.brand-logo { display: block; width: 100%; height: 100%; object-fit: contain; }
 .nav { display: grid; gap: 6px; }
 .nav button { border: 0; background: transparent; color: var(--muted); padding: 12px 13px; border-radius: 12px; display: flex; align-items: center; gap: 11px; cursor: pointer; text-align: left; font-weight: 700; }
 .nav button.active { color: var(--navy); background: rgba(255,255,255,.78); box-shadow: 0 7px 18px rgba(70,112,130,.09); }

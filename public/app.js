@@ -221,7 +221,7 @@ function verificationPendingView() {
   app.innerHTML = `
     <main class="auth-page">
       <section class="auth-hero">
-        <div class="brand"><span class="brand-mark">≋</span><span>FloodFlow CDO</span></div>
+        <div class="brand"><span class="brand-mark"><img class="brand-logo" src="/brand-mark.svg" alt=""></span><span>FloodFlow CDO</span></div>
         <div><h1>Know before you go.</h1><p>Community flood reports, street conditions and assistance requests for Cagayan de Oro.</p></div>
       </section>
       <section class="auth-panel">
@@ -246,7 +246,7 @@ function authView() {
   app.innerHTML = `
     <main class="auth-page">
       <section class="auth-hero">
-        <div class="brand"><span class="brand-mark">≋</span><span>FloodFlow CDO</span></div>
+        <div class="brand"><span class="brand-mark"><img class="brand-logo" src="/brand-mark.svg" alt=""></span><span>FloodFlow CDO</span></div>
         <div><h1>Know before you go.</h1><p>Community flood reports, street conditions and assistance requests for Cagayan de Oro.</p></div>
       </section>
       <section class="auth-panel">
@@ -401,7 +401,7 @@ function shell(content) {
   ];
   app.innerHTML = `<div class="app-shell">
     <aside class="sidebar">
-      <div class="brand"><button type="button" class="brand-home" data-page="overview" aria-label="FloodFlow overview" title="Go to overview"><span class="brand-mark">≋</span></button><span>FloodFlow</span></div>
+      <div class="brand"><button type="button" class="brand-home" data-page="overview" aria-label="FloodFlow overview" title="Go to overview"><span class="brand-mark"><img class="brand-logo" src="/brand-mark.svg" alt=""></span></button><span>FloodFlow</span></div>
       <button class="icon-btn mobile-menu" id="menu-button" type="button" aria-label="Open navigation menu" aria-expanded="false">☰</button>
       <nav class="nav" id="nav">${nav.map(([id,label]) => `<button data-page="${id}" class="${state.page === id ? "active":""}"><span>${icon(id)}</span>${label}${id === "notifications" && state.unreadNotifications ? `<span class="nav-unread">${state.unreadNotifications > 99 ? "99+" : state.unreadNotifications}</span>` : ""}</button>`).join("")}<button class="nav-logout" id="menu-logout" type="button">↗ Sign out</button></nav>
       <div class="side-footer">
