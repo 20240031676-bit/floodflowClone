@@ -47,3 +47,29 @@ collection with the same name. Documents retain their original numeric `id` and
 also receive `_legacy_id` for stable, repeatable upserts. JSON text columns are
 copied unchanged, and `photos.data` is stored as BSON binary. The migration
 does not delete or modify SQLite and can be rerun after a partial migration.
+
+## MongoDB sample data
+
+For the sample documents used in the database screenshots, run the idempotent
+seed script against a MongoDB instance:
+
+```sh
+mongosh "$MONGODB_URI" scripts/seed-mongodb-samples.js
+```
+
+It creates or replaces ten linked example documents in each of
+`coverage_areas`, `users`, `streets`, `reports`, `advisories`,
+`assistance_requests`, and `notifications` in `floodflow_cdo`. The records use
+fictional `example.test` email addresses. To capture a collection, run
+`db.getSiblingDB("floodflow_cdo").coverage_areas.find().sort({_id: 1})` in
+mongosh, substituting the collection name as needed.
+
+The CRUD example can be run in mongosh after seeding:
+
+```javascript
+use floodflow_cdo
+db.reports.insertOne({_id: "R_TEST", user_id: "U01", street_id: "S01", description: "CRUD test", severity: "low", status: "pending"})
+db.reports.find({_id: "R_TEST"})
+db.reports.updateOne({_id: "R_TEST"}, {$set: {status: "verified"}})
+db.reports.deleteOne({_id: "R_TEST"})
+```
