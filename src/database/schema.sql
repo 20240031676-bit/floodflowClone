@@ -36,7 +36,10 @@ CREATE TABLE IF NOT EXISTS users (
   address TEXT,
   prescribed_medications TEXT,
   profile_description TEXT,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  email_verified INTEGER NOT NULL DEFAULT 1,
+  email_verification_token TEXT,
+  email_verification_expires_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS coverage_area_suggestions (

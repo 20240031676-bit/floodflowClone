@@ -1,8 +1,25 @@
 const express = require("express");
 const swaggerUi = require("swagger-ui-express");
 const YAML = require("yamljs");
+const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+
+function loadEnvFile() {
+  const envPath = path.join(__dirname, ".env");
+  if (!fs.existsSync(envPath)) return;
+  for (const line of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const separator = trimmed.indexOf("=");
+    if (separator < 1) continue;
+    const key = trimmed.slice(0, separator).trim();
+    let value = trimmed.slice(separator + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+    if (process.env[key] === undefined) process.env[key] = value;
+  }
+}
+loadEnvFile();
 const { database, hasPersistedState, loadPersistedState, savePersistedState } = require("./src/database");
 const defaultStreets = require("./src/database/default-streets");
 
@@ -72,6 +89,113 @@ function hashPassword(password) {
 function isHashedPassword(password) {
   return typeof password === "string" && /^scrypt\$[a-f\d]{32}\$[a-f\d]{128}$/i.test(password);
 }
+function capitalizePersonName(name) {
+  return String(name).replace(/(^|\s)(\p{L})/gu, (_, boundary, letter) => boundary + letter.toLocaleUpperCase("en"));
+}
+function isSignupPassword(password) {
+  return typeof password === "string" && password.length >= 8 && /\d/.test(password) && /[^A-Za-z0-9]/.test(password);
+}
+function generateTemporaryPassword() {
+  const letters = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  const digits = "23456789";
+  const specials = "!@#$%&*?";
+  const alphabet = letters + digits + specials;
+  const characters = [
+    letters[crypto.randomInt(letters.length)],
+    digits[crypto.randomInt(digits.length)],
+    specials[crypto.randomInt(specials.length)],
+  ];
+  while (characters.length < 12) characters.push(alphabet[crypto.randomInt(alphabet.length)]);
+  for (let index = characters.length - 1; index > 0; index -= 1) {
+    const swapIndex = crypto.randomInt(index + 1);
+    [characters[index], characters[swapIndex]] = [characters[swapIndex], characters[index]];
+  }
+  return characters.join("");
+}
+function appBaseUrl(req) {
+  const configured = String(process.env.APP_BASE_URL || "").trim().replace(/\/$/, "");
+  if (configured) return configured;
+  const protocol = req.get("x-forwarded-proto") || req.protocol;
+  return `${protocol}://${req.get("host")}`;
+}
+function verificationTokenHash(token) {
+  return crypto.createHash("sha256").update(String(token)).digest("hex");
+}
+function issueEmailVerification(user) {
+  const token = crypto.randomBytes(32).toString("hex");
+  user.email_verified = false;
+  user.email_verification_token = verificationTokenHash(token);
+  user.email_verification_expires_at = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  return token;
+}
+function escapeEmailHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
+}
+function floodflowEmail({ title, intro, actionLabel, actionUrl, detailLabel, detailValue, footnote }) {
+  const action = actionUrl
+    ? `<tr><td align="center" style="padding:8px 0 18px"><a href="${escapeEmailHtml(actionUrl)}" style="display:inline-block;padding:12px 22px;border-radius:11px;background:#327da7;color:#ffffff;font-weight:800;text-decoration:none">${escapeEmailHtml(actionLabel)}</a></td></tr>`
+    : "";
+  const detail = detailValue
+    ? `<tr><td style="padding:0 0 18px"><p style="margin:0 0 8px;color:#71899b;font-size:12px;font-weight:800;text-align:center">${escapeEmailHtml(detailLabel)}</p><div style="padding:14px 16px;border-radius:12px;background:#dbecef;color:#15324a;font-family:Consolas,Courier New,monospace;font-size:18px;font-weight:700;letter-spacing:.4px;text-align:center">${escapeEmailHtml(detailValue)}</div></td></tr>`
+    : "";
+  return `<!doctype html><html><body style="margin:0;padding:0;background:#d8eff2;font-family:Segoe UI,Inter,sans-serif;color:#15324a"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#d8eff2;padding:32px 16px"><tr><td align="center"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:460px;background:#ffffff;border-radius:24px;padding:32px 28px"><tr><td style="padding-bottom:22px"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td width="42" height="42" align="center" style="width:42px;height:42px;border-radius:14px;background:#277da1;color:#ffffff;font-size:20px;font-weight:800">≋</td><td style="padding-left:11px;font-size:16px;font-weight:800;letter-spacing:-.4px">FloodFlow CDO</td></tr></table></td></tr><tr><td style="padding-bottom:8px;font-size:26px;font-weight:800;letter-spacing:-.7px">${escapeEmailHtml(title)}</td></tr><tr><td style="padding-bottom:18px;color:#71899b;font-size:15px;line-height:1.6">${escapeEmailHtml(intro)}</td></tr>${detail}${action}<tr><td style="color:#71899b;font-size:13px;line-height:1.5">${escapeEmailHtml(footnote)}</td></tr></table></td></tr></table></body></html>`;
+}
+async function sendBrevoEmail({ to, subject, textContent, htmlContent }) {
+  const apiKey = String(process.env.BREVO_API_KEY || "").trim();
+  const senderEmail = String(process.env.BREVO_SENDER_EMAIL || "").trim();
+  const senderName = String(process.env.BREVO_SENDER_NAME || "FloodFlow CDO").trim();
+  if (!apiKey || !senderEmail) {
+    const error = new Error("Brevo email is not configured.");
+    error.status = 503;
+    throw error;
+  }
+  const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json", "api-key": apiKey },
+    body: JSON.stringify({
+      sender: { name: senderName, email: senderEmail },
+      to: [{ email: to }],
+      subject,
+      textContent,
+      htmlContent,
+    }),
+  });
+  if (!response.ok) {
+    const error = new Error(`Brevo rejected the email (${response.status}).`);
+    error.status = 502;
+    throw error;
+  }
+}
+async function sendTemporaryPasswordEmail(recipientEmail, temporaryPassword, signInUrl) {
+  await sendBrevoEmail({
+    to: recipientEmail,
+    subject: "Your FloodFlow temporary password",
+    textContent: `A temporary password was created for your FloodFlow CDO account.\n\nTemporary password: ${temporaryPassword}\n\nSign in with this password, then change it from your profile. If you did not ask for a reset, contact the FloodFlow administrator.`,
+    htmlContent: floodflowEmail({
+      title: "Your temporary password",
+      intro: "A temporary password was created for your FloodFlow CDO account. Sign in with it, then change it from your profile.",
+      detailLabel: "Temporary password",
+      detailValue: temporaryPassword,
+      actionLabel: "Sign in",
+      actionUrl: signInUrl,
+      footnote: "If you did not ask for a reset, contact the FloodFlow administrator.",
+    }),
+  });
+}
+async function sendVerificationEmail(recipientEmail, verifyUrl) {
+  await sendBrevoEmail({
+    to: recipientEmail,
+    subject: "Verify your FloodFlow email",
+    textContent: `Confirm your email to finish creating your FloodFlow CDO account.\n\nOpen this link:\n${verifyUrl}\n\nThis link expires in 24 hours. If you did not sign up, you can ignore this message.`,
+    htmlContent: floodflowEmail({
+      title: "Verify your email",
+      intro: "Confirm your email to finish creating your FloodFlow CDO account. This link expires in 24 hours.",
+      actionLabel: "Verify email",
+      actionUrl: verifyUrl,
+      footnote: "If you did not sign up, you can ignore this message.",
+    }),
+  });
+}
 function verifyPassword(storedPassword, candidatePassword) {
   if (typeof storedPassword !== "string" || typeof candidatePassword !== "string") return false;
   if (!isHashedPassword(storedPassword)) return storedPassword === candidatePassword;
@@ -126,6 +250,7 @@ if (persistedState) {
 users.forEach((user) => {
   if (user.role === "commuter") user.role = "civilian";
   if (user.profile_completed === undefined) user.profile_completed = false;
+  if (user.email_verified === undefined) user.email_verified = true;
 });
 let startupStateChanged = false;
 users.forEach((user) => {
@@ -199,7 +324,7 @@ app.use((req, res, next) => {
 const tokens = new Map();
 function publicUser(u) {
   if (!u) return null;
-  const { password, ...safe } = u;
+  const { password, email_verification_token, email_verification_expires_at, ...safe } = u;
   return safe;
 }
 function auth(req, res, next) {
@@ -338,20 +463,27 @@ function deletePhoto(entityType, entityId, photoId) {
 }
 
 // Authentication and password-management routes
-app.post("/api/auth/register", (req, res) => {
-  const { name, email, password, coverage_area_id } = req.body;
+app.post("/api/auth/register", async (req, res) => {
+  const name = typeof req.body.name === "string" ? capitalizePersonName(req.body.name) : req.body.name;
+  const { email, password, coverage_area_id } = req.body;
   if (!name || name.length < 2 || !email || !password || password.length < 8) return bad(res, 400, "Bad Request", "Validation failed.");
   if (configuredAdminEmail && email.toLowerCase() === configuredAdminEmail.toLowerCase()) return bad(res, 409, "Conflict", "This email is reserved for the administrator account.");
   if (users.some((u) => u.email.toLowerCase() === email.toLowerCase())) return bad(res, 409, "Conflict", "An account with that email already exists.");
+  if (!isSignupPassword(password)) return bad(res, 400, "Bad Request", "Password must be at least 8 characters and include a number and a special character.");
   const selectedArea = coverage_area_id ? findCoverage(coverage_area_id) : null;
   if (coverage_area_id && (!selectedArea || !selectedArea.is_active)) return bad(res, 400, "Bad Request", "Choose an active coverage area.");
   const user = { id: newId(), name, email, password: hashPassword(password), role: "civilian", coverage_area_id: selectedArea?.id ?? null, profile_completed: false, created_at: now() };
+  const verificationToken = issueEmailVerification(user);
+  try {
+    await sendVerificationEmail(user.email, `${appBaseUrl(req)}/verify-email?token=${verificationToken}`);
+  } catch (error) {
+    console.error(error.message);
+    if (error.status === 503) return bad(res, 503, "Service Unavailable", "Verification email is not configured yet.");
+    return bad(res, 502, "Bad Gateway", "The verification email could not be sent. Try again later.");
+  }
   users.push(user);
-  const token = crypto.randomBytes(24).toString("hex");
-  tokens.set(token, user);
-  addNotification({ adminOnly: true, type: "account_created", title: "New account", description: `${user.name} registered a civilian account.`, page: "users", entityId: user.id });
-  addNotification({ userId: user.id, type: "account_created", title: "Welcome to FloodFlow", description: "Your account is ready. Complete your profile to continue.", page: "profile", entityId: user.id });
-  res.status(201).json({ token, user: publicUser(user) });
+  addNotification({ adminOnly: true, type: "account_created", title: "New account", description: `${user.name} registered and still needs to verify their email.`, page: "users", entityId: user.id });
+  res.status(201).json({ verification_required: true, email: user.email, message: "Check your email and open the verification link before signing in." });
 });
 app.get("/api/auth/config", (req, res) => {
   res.json({ password_recovery_enabled: process.env.DISABLE_PASSWORD_RECOVERY !== "true" });
@@ -359,29 +491,77 @@ app.get("/api/auth/config", (req, res) => {
 app.post("/api/auth/login", (req, res) => {
   const user = users.find((u) => u.email.toLowerCase() === String(req.body.email || "").toLowerCase());
   if (!user || !verifyPassword(user.password, req.body.password)) return bad(res, 401, "Unauthorized", "Invalid email or password.");
+  if (user.email_verified === false) return bad(res, 403, "Forbidden", "Verify your email before signing in.");
   const token = crypto.randomBytes(24).toString("hex");
   tokens.set(token, user);
   addNotification({ adminOnly: true, type: "sign_in", title: "Account signed in", description: `${user.name} (${user.role}) signed in.`, page: "users", entityId: user.id });
   res.json({ token, user: publicUser(user) });
 });
-app.post("/api/auth/forgot-password", (req, res) => {
+app.post("/api/auth/forgot-password", async (req, res) => {
   if (process.env.DISABLE_PASSWORD_RECOVERY === "true") return bad(res, 403, "Forbidden", "Password recovery is disabled for this deployment.");
   const email = String(req.body.email || "").trim();
   if (configuredAdminEmail && email.toLowerCase() === configuredAdminEmail.toLowerCase()) {
     return bad(res, 403, "Forbidden", "The administrator password is managed in the service environment.");
   }
-  const newPassword = typeof req.body.new_password === "string" ? req.body.new_password : "";
   if (!email) return bad(res, 400, "Bad Request", "Email is required.");
-  if (newPassword.length < 8 || newPassword.length > 72) return bad(res, 400, "Bad Request", "The new password must contain 8 to 72 characters.");
   const user = users.find((item) => item.email.toLowerCase() === email.toLowerCase());
   if (!user) return bad(res, 404, "Not Found", "No account exists with that email.");
-  if (verifyPassword(user.password, newPassword)) return bad(res, 400, "Bad Request", "The new password must be different from the current password.");
-  user.password = hashPassword(newPassword);
+  if (user.email_verified === false) return bad(res, 403, "Forbidden", "Verify your email before resetting your password.");
+  const temporaryPassword = generateTemporaryPassword();
+  try {
+    await sendTemporaryPasswordEmail(user.email, temporaryPassword, appBaseUrl(req));
+  } catch (error) {
+    console.error(error.message);
+    if (error.status === 503) return bad(res, 503, "Service Unavailable", "Password email is not configured yet.");
+    return bad(res, 502, "Bad Gateway", "The temporary password could not be emailed. Try again later.");
+  }
+  user.password = hashPassword(temporaryPassword);
   for (const [token, tokenUser] of tokens) {
     if (tokenUser.id === user.id) tokens.delete(token);
   }
-  addNotification({ userId: user.id, type: "password_reset", title: "Password reset", description: "Your password was reset. Please sign in with the new password.", page: "profile", entityId: user.id });
-  res.json({ updated: true, message: "Password reset. Sign in with your new password." });
+  addNotification({ userId: user.id, type: "password_reset", title: "Password reset", description: "A temporary password was emailed to you. Sign in and change it from your profile.", page: "profile", entityId: user.id });
+  res.json({ updated: true, message: "A temporary password was sent to your email. Sign in with that password." });
+});
+app.post("/api/auth/resend-verification", async (req, res) => {
+  const email = String(req.body.email || "").trim();
+  const user = users.find((item) => item.email.toLowerCase() === email.toLowerCase());
+  if (!user || user.email_verified !== false) return res.json({ message: "If this account is waiting for verification, a new link was sent." });
+  const previousToken = user.email_verification_token;
+  const previousExpiry = user.email_verification_expires_at;
+  const verificationToken = issueEmailVerification(user);
+  try {
+    await sendVerificationEmail(user.email, `${appBaseUrl(req)}/verify-email?token=${verificationToken}`);
+  } catch (error) {
+    user.email_verification_token = previousToken;
+    user.email_verification_expires_at = previousExpiry;
+    console.error(error.message);
+    if (error.status === 503) return bad(res, 503, "Service Unavailable", "Verification email is not configured yet.");
+    return bad(res, 502, "Bad Gateway", "The verification email could not be sent. Try again later.");
+  }
+  res.json({ message: "A new verification email was sent." });
+});
+app.get("/verify-email", (req, res) => {
+  const hash = verificationTokenHash(req.query.token || "");
+  const user = users.find((item) => {
+    const stored = item.email_verification_token;
+    if (typeof stored !== "string" || stored.length !== hash.length) return false;
+    return crypto.timingSafeEqual(Buffer.from(stored), Buffer.from(hash));
+  });
+  let title = "Verification link not valid";
+  let message = "This verification link is invalid or has already been used.";
+  if (user && user.email_verification_expires_at && new Date(user.email_verification_expires_at) < new Date()) {
+    title = "Verification link expired";
+    message = "This link has expired. Go back to FloodFlow and resend the verification email.";
+  } else if (user) {
+    user.email_verified = true;
+    user.email_verification_token = null;
+    user.email_verification_expires_at = null;
+    addNotification({ userId: user.id, type: "account_created", title: "Email verified", description: "Your email is verified. Sign in to complete your profile.", page: "profile", entityId: user.id });
+    saveAppState(false);
+    title = "Email verified";
+    message = "Your email is verified. You can sign in now.";
+  }
+  res.type("html").send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title></head><body style="margin:0;min-height:100vh;display:grid;place-items:center;font-family:Segoe UI,sans-serif;background:#e7f3f4;color:#173e55"><main style="max-width:420px;padding:32px;border-radius:24px;background:white"><h1 style="margin:0 0 12px">${title}</h1><p style="line-height:1.6">${message}</p><p><a href="/">Return to FloodFlow</a></p></main></body></html>`);
 });
 
 // User profile and notification routes

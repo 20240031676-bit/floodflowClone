@@ -3,7 +3,7 @@ function cachedUser() {
   try { return JSON.parse(localStorage.getItem("ff_user") || "null"); }
   catch { localStorage.removeItem("ff_user"); return null; }
 }
-const state = { token: localStorage.getItem("ff_token"), user: cachedUser(), profilePhoto: null, unreadNotifications: 0, locationWatchId: null, locationRequestId: null, routeTarget: null, myLocation: null, page: "overview", streetFilter: null, register: false, forgotPassword: false, loginAttempts: 0, selectedStreetId: null, selectedReportId: null, mapStreetsCache: null, mapStreetsRequest: null, mapStreetsVersion: 0 };
+const state = { token: localStorage.getItem("ff_token"), user: cachedUser(), profilePhoto: null, unreadNotifications: 0, locationWatchId: null, locationRequestId: null, routeTarget: null, myLocation: null, page: "overview", streetFilter: null, register: false, forgotPassword: false, pendingVerificationEmail: null, loginAttempts: 0, selectedStreetId: null, selectedReportId: null, mapStreetsCache: null, mapStreetsRequest: null, mapStreetsVersion: 0 };
 const app = document.getElementById("app");
 const modalRoot = document.getElementById("modal-root");
 
@@ -150,6 +150,12 @@ function toast(message) {
   toast.timer = setTimeout(() => el.classList.remove("show"), 2600);
 }
 function levelBadge(level) { return `<span class="badge level-${escapeHtml(level)}">${escapeHtml(level.replaceAll("_", " "))}</span>`; }
+function capitalizePersonName(name) {
+  return String(name).replace(/(^|\s)(\p{L})/gu, (_, boundary, letter) => boundary + letter.toLocaleUpperCase("en"));
+}
+function advisoryTypeLabel(type) {
+  return String(type || "").split("_").map((word) => word ? word.charAt(0).toLocaleUpperCase("en") + word.slice(1) : word).join(" ");
+}
 function timeLabel(value) { return value ? new Date(value).toLocaleString([], { month:"short", day:"numeric", hour:"2-digit", minute:"2-digit" }) : "No recent update"; }
 
 // Street labels and reusable street-picker behavior
@@ -211,7 +217,32 @@ function goToMap(streetId, reportId = null, routeTarget = null) {
 }
 
 // Authentication, registration, and password recovery
+function verificationPendingView() {
+  app.innerHTML = `
+    <main class="auth-page">
+      <section class="auth-hero">
+        <div class="brand"><span class="brand-mark">≋</span><span>FloodFlow CDO</span></div>
+        <div><h1>Know before you go.</h1><p>Community flood reports, street conditions and assistance requests for Cagayan de Oro.</p></div>
+      </section>
+      <section class="auth-panel">
+        <div class="auth-card glass">
+          <h2>Check your email</h2>
+          <p>A verification link was sent to ${escapeHtml(state.pendingVerificationEmail)}. Open it before signing in. Password resets use this same email address.</p>
+          <button class="btn primary" type="button" id="resend-verification">Resend verification email</button>
+          <p class="auth-switch">Already verified? <button id="auth-switch">Sign in</button></p>
+        </div>
+      </section>
+    </main>`;
+  document.getElementById("auth-switch").onclick = () => { state.pendingVerificationEmail = null; state.register = false; state.forgotPassword = false; authView(); };
+  document.getElementById("resend-verification").onclick = async () => {
+    try {
+      const result = await api("/auth/resend-verification", { method:"POST", body:JSON.stringify({ email: state.pendingVerificationEmail }) });
+      toast(result.message);
+    } catch (error) { toast(error.message); }
+  };
+}
 function authView() {
+  if (state.pendingVerificationEmail) return verificationPendingView();
   app.innerHTML = `
     <main class="auth-page">
       <section class="auth-hero">
@@ -221,18 +252,19 @@ function authView() {
       <section class="auth-panel">
         <div class="auth-card glass">
           <h2>${state.register ? "Create account" : state.forgotPassword ? "Reset password" : "Welcome back"}</h2>
-          <p>${state.register ? "Join the community reporting network." : state.forgotPassword ? "Choose a new password for your account." : "Sign in to view local flood conditions."}</p>
+          <p>${state.register ? "Join the community reporting network." : state.forgotPassword ? "Enter your account email. A temporary password will be sent to that inbox." : "Sign in to view local flood conditions."}</p>
           <form id="auth-form">
-            ${state.register ? '<label>Name<input name="name" minlength="2" required></label>' : ""}
+            ${state.register ? '<label>Name<input id="register-name" name="name" minlength="2" autocomplete="name" required></label>' : ""}
             <label>Email<span class="auth-field-row"><input name="email" type="email" autocomplete="email" required><span class="auth-error-mark" data-auth-error="email" role="img" aria-label="Invalid email" title="Invalid email" hidden>!</span></span></label>
             ${state.forgotPassword
-              ? '<label>New password<span class="password-field"><input id="forgot-new-password" name="new_password" type="password" autocomplete="new-password" minlength="8" maxlength="72" required><button type="button" class="password-toggle" data-password-toggle="forgot-new-password" aria-label="Show password" title="Show password" aria-pressed="false">' + passwordVisibilityIcon(false) + '</button></span></label><label>Confirm new password<span class="password-field"><input id="forgot-confirm-password" name="confirm_password" type="password" autocomplete="new-password" minlength="8" maxlength="72" required><button type="button" class="password-toggle" data-password-toggle="forgot-confirm-password" aria-label="Show password" title="Show password" aria-pressed="false">' + passwordVisibilityIcon(false) + '</button></span></label>'
-              : '<label>Password<span class="auth-field-row"><span class="password-field"><input id="auth-password" name="password" type="password" autocomplete="' + (state.register ? "new-password" : "current-password") + '" minlength="8" required><button type="button" class="password-toggle" data-password-toggle="auth-password" aria-label="Show password" title="Show password" aria-pressed="false">' + passwordVisibilityIcon(false) + '</button></span><span class="auth-error-mark" data-auth-error="password" role="img" aria-label="Invalid password" title="Invalid password" hidden>!</span></span></label>'}
+              ? ""
+              : state.register
+                ? '<label>Password (8+ characters, a number, and a special character)<span class="auth-field-row"><span class="password-field"><input id="auth-password" name="password" type="password" autocomplete="new-password" minlength="8" required pattern="(?=.*\\d)(?=.*[^A-Za-z0-9]).{8,}" title="Use at least 8 characters, including a number and a special character."><button type="button" class="password-toggle" data-password-toggle="auth-password" aria-label="Show password" title="Show password" aria-pressed="false">' + passwordVisibilityIcon(false) + '</button></span><span class="auth-error-mark" data-auth-error="password" role="img" aria-label="Invalid password" title="Invalid password" hidden>!</span></span></label><label>Confirm password<span class="password-field"><input id="register-confirm-password" name="confirm_password" type="password" autocomplete="new-password" minlength="8" required><button type="button" class="password-toggle" data-password-toggle="register-confirm-password" aria-label="Show password" title="Show password" aria-pressed="false">' + passwordVisibilityIcon(false) + '</button></span></label>'
+                : '<label>Password<span class="auth-field-row"><span class="password-field"><input id="auth-password" name="password" type="password" autocomplete="current-password" minlength="8" required><button type="button" class="password-toggle" data-password-toggle="auth-password" aria-label="Show password" title="Show password" aria-pressed="false">' + passwordVisibilityIcon(false) + '</button></span><span class="auth-error-mark" data-auth-error="password" role="img" aria-label="Invalid password" title="Invalid password" hidden>!</span></span></label>'}
             ${state.register ? '<label>Coverage area<select name="coverage_area_id" id="register-coverage-area"><option value="">Loading areas…</option></select></label>' : ""}
-            <button class="btn primary" type="submit">${state.register ? "Create account" : state.forgotPassword ? "Reset password" : "Sign in"}</button>
+            <button class="btn primary" type="submit">${state.register ? "Create account" : state.forgotPassword ? "Send temporary password" : "Sign in"}</button>
           </form>
-          ${state.register || state.forgotPassword ? "" : `<button type="button" class="btn small forgot-password-button" id="forgot-password" ${state.loginAttempts >= 3 ? "" : "hidden"}>Forgot password</button>`}
-          <p class="auth-switch">${state.register || state.forgotPassword ? "Already have an account?" : "New to FloodFlow?"} <button id="auth-switch">${state.register || state.forgotPassword ? "Sign in" : "Create account"}</button></p>
+          <p class="auth-switch">${state.register || state.forgotPassword ? `Already have an account? <button id="auth-switch">Sign in</button>` : `Forgot your password? <button type="button" id="forgot-password">Reset password</button><br>New to FloodFlow? <button id="auth-switch">Create account</button>`}</p>
         </div>
       </section>
     </main>`;
@@ -272,6 +304,18 @@ function authView() {
       input.addEventListener("input", () => clearFieldError(field));
       input.addEventListener("invalid", () => showFieldError(field, field === "email" ? "Enter a valid email address." : "Enter a valid password."));
     });
+  const registerName = document.getElementById("register-name");
+  if (registerName) {
+    registerName.addEventListener("input", () => {
+      const start = registerName.selectionStart;
+      const end = registerName.selectionEnd;
+      const next = capitalizePersonName(registerName.value);
+      if (next !== registerName.value) {
+        registerName.value = next;
+        registerName.setSelectionRange(start, end);
+      }
+    });
+  }
   bindPasswordToggles(app);
   async function signIn(email, password) {
     try {
@@ -286,8 +330,6 @@ function authView() {
     } catch (error) {
       if (error.status === 401) {
         state.loginAttempts += 1;
-        const forgotButton = document.getElementById("forgot-password");
-        if (forgotButton && state.loginAttempts >= 3) forgotButton.hidden = false;
         const message = "Email or password is incorrect.";
         showFieldError("email", message);
         showFieldError("password", message);
@@ -304,14 +346,26 @@ function authView() {
     else delete body.coverage_area_id;
     try {
       if (state.forgotPassword) {
-        if (body.new_password !== body.confirm_password) throw new Error("The new passwords do not match.");
-        const result = await api("/auth/forgot-password", { method:"POST", body:JSON.stringify({ email:body.email, new_password:body.new_password }) });
+        const result = await api("/auth/forgot-password", { method:"POST", body:JSON.stringify({ email:body.email }) });
         state.loginAttempts = 0;
         state.forgotPassword = false;
         toast(result.message);
         authView();
       } else if (state.register) {
+        body.name = capitalizePersonName(body.name || "");
+        if (body.password !== body.confirm_password) {
+          showFieldError("password", "Passwords do not match.");
+          throw new Error("Passwords do not match.");
+        }
+        delete body.confirm_password;
         const result = await api("/auth/register", { method:"POST", body:JSON.stringify(body) });
+        if (result.verification_required) {
+          state.pendingVerificationEmail = result.email;
+          state.register = false;
+          authView();
+          toast(result.message);
+          return;
+        }
         invalidateMapStreets();
         state.token = result.token;
         state.user = result.user;
@@ -894,7 +948,7 @@ async function mapPage() {
 async function advisoriesPage() {
   const advisories = await api("/advisories");
   const admin = state.user.role === "admin";
-  const content = `<div class="toolbar">${admin ? '<button class="btn primary" id="add-advisory">+ Post advisory</button>' : ""}</div><div class="glass card panel"><div class="table-wrap"><table class="table"><thead><tr><th>Title</th><th>Type</th><th>Level</th><th>Active</th><th>Expires</th><th></th></tr></thead><tbody>${advisories.map((a) => `<tr><td><strong>${escapeHtml(a.title)}</strong></td><td>${escapeHtml(a.advisory_type)}</td><td>${levelBadge(a.level)}</td><td>${a.is_active ? "Yes":"No"}</td><td>${timeLabel(a.expires_at)}</td><td>${admin ? `<button class="btn small" data-advisory="${a.id}">Manage</button>`:""}</td></tr>`).join("")}</tbody></table></div></div>`;
+  const content = `<div class="toolbar">${admin ? '<button class="btn primary" id="add-advisory">+ Post advisory</button>' : ""}</div><div class="glass card panel"><div class="table-wrap"><table class="table"><thead><tr><th>Title</th><th>Type</th><th>Level</th><th>Active</th><th>Expires</th><th></th></tr></thead><tbody>${advisories.map((a) => `<tr><td><strong>${escapeHtml(a.title)}</strong></td><td>${escapeHtml(advisoryTypeLabel(a.advisory_type))}</td><td>${levelBadge(a.level)}</td><td>${a.is_active ? "Yes":"No"}</td><td>${timeLabel(a.expires_at)}</td><td>${admin ? `<button class="btn small" data-advisory="${a.id}">Manage</button>`:""}</td></tr>`).join("")}</tbody></table></div></div>`;
   shell(content);
   if (admin) document.getElementById("add-advisory").onclick = () => advisoryModal();
   document.querySelectorAll("[data-advisory]").forEach((b) => b.onclick = () => advisoryModal(Number(b.dataset.advisory)));
@@ -1035,7 +1089,7 @@ async function reportModal(id) {
 async function advisoryModal(id) {
   let advisory = null;
   if (id) advisory = await api(`/advisories/${id}`);
-  openModal(id ? "Manage advisory" : "Post advisory", `<div class="form-grid"><label class="full">Title<input name="title" required minlength="3" value="${escapeHtml(advisory?.title || "")}"></label><label class="full">Message<textarea name="message" required minlength="3">${escapeHtml(advisory?.message || "")}</textarea></label><label>Type<select name="advisory_type">${["rain","flood_warning","evacuation","general"].map((x) => `<option ${advisory?.advisory_type === x ? "selected":""}>${x}</option>`).join("")}</select></label><label>Level<select name="level">${["info","watch","warning","critical"].map((x) => `<option ${advisory?.level === x ? "selected":""}>${x}</option>`).join("")}</select></label><label class="full">Expires<input name="expires_at" type="datetime-local" required value="${advisory?.expires_at ? new Date(advisory.expires_at).toISOString().slice(0,16) : ""}"></label></div>${id ? '<button type="button" class="btn danger" id="delete-advisory">Delete advisory</button>' : ""}`, async (data) => {
+  openModal(id ? "Manage advisory" : "Post advisory", `<div class="form-grid"><label class="full">Title<input name="title" required minlength="3" value="${escapeHtml(advisory?.title || "")}"></label><label class="full">Message<textarea name="message" required minlength="3">${escapeHtml(advisory?.message || "")}</textarea></label><label>Type<select name="advisory_type">${["rain","flood_warning","evacuation","general"].map((x) => `<option value="${x}" ${advisory?.advisory_type === x ? "selected":""}>${advisoryTypeLabel(x)}</option>`).join("")}</select></label><label>Level<select name="level">${["info","watch","warning","critical"].map((x) => `<option ${advisory?.level === x ? "selected":""}>${x}</option>`).join("")}</select></label><label class="full">Expires<input name="expires_at" type="datetime-local" required value="${advisory?.expires_at ? new Date(advisory.expires_at).toISOString().slice(0,16) : ""}"></label></div>${id ? '<button type="button" class="btn danger" id="delete-advisory">Delete advisory</button>' : ""}`, async (data) => {
     data.expires_at = new Date(data.expires_at).toISOString();
     await api(id ? `/advisories/${id}` : "/advisories", { method:id ? "PATCH":"POST", body:JSON.stringify(data) });
     toast(id ? "Advisory updated":"Advisory posted");

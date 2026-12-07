@@ -53,15 +53,27 @@ test("password reset rejects the old password and accepts the new password", asy
   });
   assert.equal(revokedSession.status, 401);
 
+  process.env.BREVO_API_KEY = "test-key";
+  process.env.BREVO_SENDER_EMAIL = "floodflow@gmail.com";
+  const originalFetch = global.fetch;
+  let emailedPassword = "";
+  global.fetch = async (url, options = {}) => {
+    if (String(url).includes("api.brevo.com")) {
+      const message = JSON.parse(options.body).textContent;
+      emailedPassword = message.match(/Temporary password: (\S+)/)[1];
+      return new Response(JSON.stringify({ messageId: "test" }), { status: 201, headers: { "Content-Type": "application/json" } });
+    }
+    return originalFetch(url, options);
+  };
+  t.after(() => { global.fetch = originalFetch; });
+
   const forgotReset = await fetch(`${baseUrl}/api/auth/forgot-password`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      email: "commuter@floodflow.local",
-      new_password: "commuter9012",
-    }),
+    body: JSON.stringify({ email: "commuter@floodflow.local" }),
   });
   assert.equal(forgotReset.status, 200);
+  assert.match(emailedPassword, /^(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/);
   assert.equal((await login("commuter5678")).status, 401);
-  assert.equal((await login("commuter9012")).status, 200);
+  assert.equal((await login(emailedPassword)).status, 200);
 });

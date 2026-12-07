@@ -166,8 +166,8 @@ paths:
   /auth/forgot-password:
     post:
       tags: [Auth]
-      summary: Reset a password after account login failures
-      description: Demo recovery endpoint that sets a new password by email and revokes existing login tokens.
+      summary: Email a temporary password
+      description: Creates a random temporary password, emails it through Brevo from the verified Gmail sender, and revokes existing login tokens.
       operationId: forgotPassword
       security: []
       requestBody:
@@ -1778,17 +1778,11 @@ components:
           writeOnly: true
     ForgotPasswordRequest:
       type: object
-      required: [email, new_password]
+      required: [email]
       properties:
         email:
           type: string
           format: email
-        new_password:
-          type: string
-          format: password
-          minLength: 8
-          maxLength: 72
-          writeOnly: true
     AuthResponse:
       type: object
       required: [token, user]

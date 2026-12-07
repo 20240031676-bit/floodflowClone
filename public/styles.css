@@ -162,7 +162,7 @@ body { margin: 0; min-height: 100vh; font-family: Inter, ui-sans-serif, system-u
 .password-toggle { position: absolute; top: 50%; right: 8px; width: 36px; height: 36px; transform: translateY(-50%); display: grid; place-items: center; border: 0; border-radius: 6px; padding: 0; background: transparent; color: var(--blue); cursor: pointer; }
 .password-toggle svg { width: 19px; height: 19px; }
 .password-toggle:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; border-radius: 4px; }
-.auth-switch { text-align: center; margin-top: 14px !important; }
+.auth-switch { text-align: center; margin-top: 14px !important; line-height: 1.9; }
 .auth-switch button { border: 0; background: none; color: var(--blue); font-weight: 800; cursor: pointer; }
 .demo-logins { display: flex; gap: 8px; margin-top: 10px; }
 .demo-logins .btn { font-weight: 500; }

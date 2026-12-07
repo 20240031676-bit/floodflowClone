@@ -9,6 +9,14 @@ fs.mkdirSync(path.dirname(path.resolve(databasePath)), { recursive: true });
 const database = new DatabaseSync(databasePath);
 database.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
 database.exec(fs.readFileSync(path.join(__dirname, "schema.sql"), "utf8"));
+for (const [column, definition] of [
+  ["email_verified", "INTEGER NOT NULL DEFAULT 1"],
+  ["email_verification_token", "TEXT"],
+  ["email_verification_expires_at", "TEXT"],
+]) {
+  const columns = database.prepare("PRAGMA table_info(users)").all();
+  if (!columns.some((item) => item.name === column)) database.exec(`ALTER TABLE users ADD COLUMN ${column} ${definition}`);
+}
 
 function tableExists(name) {
   return Boolean(database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
@@ -55,13 +63,16 @@ const statements = {
   `),
   users: database.prepare(`
     INSERT INTO users(id, name, email, password, role, coverage_area_id, profile_completed, age, sex, sex_other,
-      barangay, city, address, prescribed_medications, profile_description, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      barangay, city, address, prescribed_medications, profile_description, created_at, email_verified,
+      email_verification_token, email_verification_expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET name=excluded.name, email=excluded.email, password=excluded.password,
       role=excluded.role, coverage_area_id=excluded.coverage_area_id, profile_completed=excluded.profile_completed,
       age=excluded.age, sex=excluded.sex, sex_other=excluded.sex_other, barangay=excluded.barangay,
       city=excluded.city, address=excluded.address, prescribed_medications=excluded.prescribed_medications,
-      profile_description=excluded.profile_description, created_at=excluded.created_at
+      profile_description=excluded.profile_description, created_at=excluded.created_at,
+      email_verified=excluded.email_verified, email_verification_token=excluded.email_verification_token,
+      email_verification_expires_at=excluded.email_verification_expires_at
   `),
   suggestions: database.prepare(`
     INSERT INTO coverage_area_suggestions(id, name, barangay, city, district, description, status, submitted_by,
@@ -150,7 +161,8 @@ function writeState(state, includeStreets) {
     user.id, user.name, user.email, user.password, user.role, nullableId(user.coverage_area_id, areaIds),
     boolean(user.profile_completed), user.age ?? null, user.sex ?? null, user.sex_other ?? null,
     user.barangay ?? null, user.city ?? null, user.address ?? null, user.prescribed_medications ?? null,
-    user.profile_description ?? null, user.created_at || timestamp,
+    user.profile_description ?? null, user.created_at || timestamp, user.email_verified === false ? 0 : 1,
+    user.email_verification_token ?? null, user.email_verification_expires_at ?? null,
   ]);
 
   if (includeStreets) {
@@ -274,6 +286,9 @@ function loadPersistedState() {
     age: row.age, sex: row.sex, sex_other: row.sex_other, barangay: row.barangay, city: row.city,
     address: row.address, prescribed_medications: row.prescribed_medications,
     profile_description: row.profile_description, created_at: row.created_at,
+    email_verified: row.email_verified == null ? true : Boolean(row.email_verified),
+    email_verification_token: row.email_verification_token ?? null,
+    email_verification_expires_at: row.email_verification_expires_at ?? null,
   }));
   const suggestions = database.prepare("SELECT * FROM coverage_area_suggestions ORDER BY id").all().map((row) => ({
     id: row.id, name: row.name, barangay: row.barangay, city: row.city, district: row.district,
