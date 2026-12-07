@@ -13,8 +13,16 @@ services:
       - key: DISABLE_DEMO_ACCOUNTS
         value: "true"
       - key: DISABLE_PASSWORD_RECOVERY
-        value: "true"
+        value: "false"
       - key: ADMIN_EMAIL
         value: admin@floodflow.mark
       - key: ADMIN_PASSWORD
         sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        value: byangbyanglim@gmail.com
+      - key: BREVO_SENDER_NAME
+        value: FloodFlow CDO
+      - key: APP_BASE_URL
+        value: https://floodflow-cdo.onrender.com
