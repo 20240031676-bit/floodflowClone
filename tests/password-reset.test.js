@@ -88,6 +88,11 @@ test("password reset rejects the old password and accepts the new password", asy
       } else if (email.subject.includes("Verify your FloodFlow email")) {
         verificationEmailCount += 1;
         verificationLink = email.textContent.match(/Open this link:\n([^\n]+)/)[1];
+        const persistedState = await require("../src/database").loadPersistedState();
+        const persistedUser = persistedState.users.find((user) => user.email === email.to[0].email);
+        assert.ok(persistedUser);
+        assert.equal(persistedUser.email_verified, false);
+        assert.ok(persistedUser.email_verification_token);
       }
       await new Promise((resolve) => setTimeout(resolve, 10));
       return new Response(JSON.stringify({ messageId: "test" }), { status: 201, headers: { "Content-Type": "application/json" } });
