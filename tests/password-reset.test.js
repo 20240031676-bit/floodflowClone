@@ -40,13 +40,13 @@ test("password reset rejects the old password and accepts the new password", asy
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   process.env.APP_BASE_URL = baseUrl;
 
-  const login = async (password) => fetch(`${baseUrl}/api/auth/login`, {
+  const login = async (password, email = "commuter@floodflow.local") => fetch(`${baseUrl}/api/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email: "commuter@floodflow.local", password }),
+    body: JSON.stringify({ email, password }),
   });
 
-  const oldLogin = await login("commuter1234");
+  const oldLogin = await login("commuter1234", "  COMMUTER@FLOODFLOW.LOCAL  ");
   assert.equal(oldLogin.status, 200);
   const oldSession = await oldLogin.json();
 

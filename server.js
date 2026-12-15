@@ -132,6 +132,9 @@ function appBaseUrl(req) {
 function verificationTokenHash(token) {
   return crypto.createHash("sha256").update(String(token)).digest("hex");
 }
+function normalizeEmail(value) {
+  return String(value || "").trim().toLocaleLowerCase("en");
+}
 function issueEmailVerification(user) {
   const token = crypto.randomBytes(32).toString("hex");
   user.email_verified = false;
@@ -586,9 +589,9 @@ app.post("/api/auth/register", async (req, res) => {
   const { password, coverage_area_id } = req.body;
   if (!name || name.length < 2 || !email || email.length > 254 || !password || password.length < 8) return bad(res, 400, "Bad Request", "Validation failed.");
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return bad(res, 400, "Bad Request", "Enter a valid email address.");
-  const emailKey = email.toLocaleLowerCase("en");
-  if (configuredAdminEmail && emailKey === configuredAdminEmail.toLocaleLowerCase("en")) return bad(res, 409, "Conflict", "This email is reserved for the administrator account.");
-  if (users.some((u) => u.email.toLocaleLowerCase("en") === emailKey) || pendingRegistrations.has(emailKey)) return bad(res, 409, "Conflict", "An account with that email already exists.");
+  const emailKey = normalizeEmail(email);
+  if (configuredAdminEmail && emailKey === normalizeEmail(configuredAdminEmail)) return bad(res, 409, "Conflict", "This email is reserved for the administrator account.");
+  if (users.some((u) => normalizeEmail(u.email) === emailKey) || pendingRegistrations.has(emailKey)) return bad(res, 409, "Conflict", "An account with that email already exists.");
   if (!isSignupPassword(password)) return bad(res, 400, "Bad Request", "Password must be at least 8 characters and include a number and a special character.");
   const selectedArea = coverage_area_id ? findCoverage(coverage_area_id) : null;
   if (coverage_area_id && (!selectedArea || !selectedArea.is_active)) return bad(res, 400, "Bad Request", "Choose an active coverage area.");
@@ -613,7 +616,8 @@ app.get("/api/auth/config", (req, res) => {
   res.json({ password_recovery_enabled: process.env.DISABLE_PASSWORD_RECOVERY !== "true" });
 });
 app.post("/api/auth/login", (req, res) => {
-  const user = users.find((u) => u.email.toLowerCase() === String(req.body.email || "").toLowerCase());
+  const emailKey = normalizeEmail(req.body.email);
+  const user = users.find((u) => normalizeEmail(u.email) === emailKey);
   if (!user || !verifyPassword(user.password, req.body.password)) return bad(res, 401, "Unauthorized", "Invalid email or password.");
   if (user.email_verified === false) return bad(res, 403, "Forbidden", "Verify your email before signing in.");
   const token = crypto.randomBytes(24).toString("hex");
@@ -623,13 +627,13 @@ app.post("/api/auth/login", (req, res) => {
 });
 app.post("/api/auth/forgot-password", async (req, res) => {
   if (process.env.DISABLE_PASSWORD_RECOVERY === "true") return bad(res, 403, "Forbidden", "Password recovery is disabled for this deployment.");
-  const email = String(req.body.email || "").trim();
+  const email = normalizeEmail(req.body.email);
   if (!email) return bad(res, 400, "Bad Request", "Email is required.");
   if (email.length > 254) return bad(res, 400, "Bad Request", "Enter a valid email address.");
   if (!allowEmailAction(req, email)) return bad(res, 429, "Too Many Requests", "Too many email requests. Try again later.");
   const genericMessage = "If the account is eligible, password-reset instructions will be emailed.";
-  if (configuredAdminEmail && email.toLocaleLowerCase("en") === configuredAdminEmail.toLocaleLowerCase("en")) return res.json({ updated: true, message: genericMessage });
-  const user = users.find((item) => item.email.toLocaleLowerCase("en") === email.toLocaleLowerCase("en"));
+  if (configuredAdminEmail && email === normalizeEmail(configuredAdminEmail)) return res.json({ updated: true, message: genericMessage });
+  const user = users.find((item) => normalizeEmail(item.email) === email);
   if (!user || user.email_verified === false) return res.json({ updated: true, message: genericMessage });
   const temporaryPassword = generateTemporaryPassword();
   try {
@@ -646,12 +650,12 @@ app.post("/api/auth/forgot-password", async (req, res) => {
   res.json({ updated: true, message: genericMessage });
 });
 app.post("/api/auth/resend-verification", async (req, res) => {
-  const email = String(req.body.email || "").trim();
+  const email = normalizeEmail(req.body.email);
   if (!email) return bad(res, 400, "Bad Request", "Email is required.");
   if (email.length > 254) return bad(res, 400, "Bad Request", "Enter a valid email address.");
   if (!allowEmailAction(req, email)) return bad(res, 429, "Too Many Requests", "Too many email requests. Try again later.");
   const genericMessage = "If the account is waiting for verification, a link will be sent.";
-  const user = users.find((item) => item.email.toLocaleLowerCase("en") === email.toLocaleLowerCase("en"));
+  const user = users.find((item) => normalizeEmail(item.email) === email);
   if (!user || user.email_verified !== false) return res.json({ message: genericMessage });
   const previousToken = user.email_verification_token;
   const previousExpiry = user.email_verification_expires_at;
