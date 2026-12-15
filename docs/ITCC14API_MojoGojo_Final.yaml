@@ -33,7 +33,7 @@ servers:
   - url: http://localhost:3000/api
 tags:
   - name: Auth
-    description: Registration and login. Owner - Mark Dichos.
+    description: Registration, email verification, login and password recovery. Owner - Mark Dichos.
   - name: Users
     description: User accounts and role management. Owner - Mark Dichos.
   - name: Coverage Areas
@@ -55,10 +55,10 @@ paths:
   /auth/register:
     post:
       tags: [Auth]
-      summary: Register a new commuter account
+      summary: Create an account and send an email verification link
       description: >-
-        Creates a user with the `commuter` role. Admin accounts are created by promoting an existing
-        user through `PUT /users/{id}`.
+        Creates an unverified civilian account and emails a one-time verification link. The link expires after
+        24 hours. An account cannot sign in until its email is verified. Requires configured Brevo email settings.
       operationId: registerUser
       security: []
       requestBody:
@@ -74,28 +74,30 @@ paths:
               coverage_area_id: 1
       responses:
         '201':
-          description: Account created.
+          description: Account created; verification email sent.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AuthResponse'
+                $ref: '#/components/schemas/RegistrationResponse'
               example:
-                token: <jwt-token>
-                user:
-                  id: 12
-                  name: Mark Dichos
-                  email: mark@example.com
-                  role: commuter
-                  coverage_area_id: 1
-                  created_at: '2026-11-03T09:30:00Z'
+                verification_required: true
+                email: mark@example.com
+                message: Check your email and open the verification link before signing in.
         '400':
           $ref: '#/components/responses/ValidationError'
         '409':
           $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /auth/login:
     post:
       tags: [Auth]
-      summary: Log in and receive a JWT
+      summary: Sign in after verifying the account email
+      description: Accounts with unverified email addresses are denied sign-in with 403.
       operationId: loginUser
       security: []
       requestBody:
@@ -120,7 +122,8 @@ paths:
                   id: 12
                   name: Mark Dichos
                   email: mark@example.com
-                  role: commuter
+                  role: civilian
+                  email_verified: true
                   coverage_area_id: 1
                   created_at: '2026-11-03T09:30:00Z'
         '400':
@@ -135,6 +138,153 @@ paths:
                 status: 401
                 error: Unauthorized
                 message: Invalid email or password.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /auth/resend-verification:
+    post:
+      tags: [Auth]
+      summary: Resend an email verification link
+      description: |
+        Sends a fresh 24-hour verification link for an unverified account. The same generic response is returned
+        whether the address is unknown, already verified, or a delivery attempt fails, to avoid revealing account status.
+        Email requests are rate limited.
+      operationId: resendVerification
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmailAddressRequest'
+            example:
+              email: mark@example.com
+      responses:
+        '200':
+          description: Generic response that does not disclose whether the account exists or needs verification.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageResponse'
+              example:
+                message: If the account is waiting for verification, a link will be sent.
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /verify-email:
+    servers:
+      - url: http://localhost:3000
+        description: Root web route; deployed verification links use APP_BASE_URL.
+    get:
+      tags: [Auth]
+      summary: Verify an email from its one-time link
+      description: |
+        Browser route opened from the registration email. The token is stored as a SHA-256 hash and expires after
+        24 hours. A valid token marks the email verified and is invalidated. Invalid, expired and already-used links
+        render an explanatory HTML page (the route returns HTTP 200 for these outcomes).
+      operationId: verifyEmail
+      security: []
+      parameters:
+        - name: token
+          in: query
+          required: true
+          description: One-time token from the email link.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: HTML result page for a verified, invalid, expired or previously used link.
+          content:
+            text/html:
+              schema:
+                type: string
+              examples:
+                verified:
+                  summary: Email verified
+                  value: '<!doctype html><html><body><h1>Email verified</h1><p>Your email is verified. You can sign in now.</p></body></html>'
+                invalid:
+                  summary: Invalid or expired link
+                  value: '<!doctype html><html><body><h1>Verification link not valid</h1><p>This verification link is invalid or has already been used.</p></body></html>'
+  /auth/config:
+    get:
+      tags: [Auth]
+      summary: Read public authentication configuration
+      description: Reports whether unauthenticated password recovery is enabled.
+      operationId: getAuthConfig
+      security: []
+      responses:
+        '200':
+          description: Public authentication settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthConfiguration'
+              example:
+                password_recovery_enabled: true
+  /users/me/password:
+    patch:
+      tags: [Users]
+      summary: Reset the logged-in user's password
+      description: Verifies the current password, sets a new password, and invalidates existing login tokens.
+      operationId: resetMyPassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordResetRequest'
+      responses:
+        '200':
+          description: Password reset successfully. Existing login tokens are invalid.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, message]
+                properties:
+                  updated:
+                    type: boolean
+                  message:
+                    type: string
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/forgot-password:
+    post:
+      tags: [Auth]
+      summary: Request password-recovery instructions
+      description: |
+        Emails a temporary password to an eligible account and revokes existing login tokens. The generic response
+        is returned even when the address is unknown or delivery fails. Recovery can be disabled by the deployment.
+      operationId: forgotPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotPasswordRequest'
+      responses:
+        '200':
+          description: Generic response that does not disclose account existence or email-delivery outcome.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [updated, message]
+                properties:
+                  updated:
+                    type: boolean
+                  message:
+                    type: string
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   # --------------------------------------------------------------- USERS
   /users:
     get:
@@ -168,7 +318,8 @@ paths:
                 - id: 12
                   name: Mark Dichos
                   email: mark@example.com
-                  role: commuter
+                  role: civilian
+                  email_verified: true
                   coverage_area_id: 1
                   created_at: '2026-11-03T09:30:00Z'
         '400':
@@ -193,7 +344,8 @@ paths:
                 id: 12
                 name: Mark Dichos
                 email: mark@example.com
-                role: commuter
+                role: civilian
+                email_verified: true
                 coverage_area_id: 1
                 created_at: '2026-11-03T09:30:00Z'
         '401':
@@ -224,7 +376,8 @@ paths:
                 id: 12
                 name: Mark D.
                 email: mark@example.com
-                role: commuter
+                role: civilian
+                email_verified: true
                 coverage_area_id: 2
                 created_at: '2026-11-03T09:30:00Z'
         '400':
@@ -253,7 +406,8 @@ paths:
                 id: 12
                 name: Mark Dichos
                 email: mark@example.com
-                role: commuter
+                role: civilian
+                email_verified: true
                 coverage_area_id: 1
                 created_at: '2026-11-03T09:30:00Z'
         '401':
@@ -518,7 +672,7 @@ paths:
     get:
       tags: [Streets]
       summary: List streets with their current flood status
-      description: Each street includes the computed `flood_status`. Inactive streets are hidden from commuters.
+      description: Each street includes the computed `flood_status`. The citywide catalog includes named streets and individually addressable unnamed OSM road segments. Inactive streets are hidden from commuters.
       operationId: listStreets
       parameters:
         - $ref: '#/components/parameters/Page'
@@ -531,7 +685,7 @@ paths:
             minimum: 1
         - name: q
           in: query
-          description: Case-insensitive search on the street name.
+          description: Case-insensitive search on street names, available address tags, and road attributes.
           schema:
             type: string
             maxLength: 100
@@ -620,6 +774,20 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /streets/summary:
+    get:
+      tags: [Streets]
+      summary: Get the citywide street catalog counts and data source
+      operationId: getStreetCatalogSummary
+      responses:
+        '200':
+          description: Catalog size, source date, and OpenStreetMap attribution.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreetCatalogSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /streets/{id}:
     parameters:
       - $ref: '#/components/parameters/IdPath'
@@ -1637,11 +1805,11 @@ components:
     Limit:
       name: limit
       in: query
-      description: Items per page.
+      description: Items per page (maximum 1,000 for street listings).
       schema:
         type: integer
         minimum: 1
-        maximum: 100
+        maximum: 1000
         default: 20
   responses:
     ValidationError:
@@ -1697,6 +1865,36 @@ components:
             status: 409
             error: Conflict
             message: The request conflicts with the current state of the resource.
+    TooManyRequests:
+      description: Email request rate limit exceeded (429).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            status: 429
+            error: Too Many Requests
+            message: Too many email requests. Try again later.
+    BadGateway:
+      description: Email delivery failed (502).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            status: 502
+            error: Bad Gateway
+            message: The verification email could not be sent. Try again later.
+    ServiceUnavailable:
+      description: Email delivery is not configured (503).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            status: 503
+            error: Service Unavailable
+            message: Verification email is not configured yet.
   schemas:
     Error:
       type: object
@@ -1724,7 +1922,7 @@ components:
                 type: string
     Role:
       type: string
-      enum: [commuter, admin]
+      enum: [civilian, admin]
     FloodSeverity:
       type: string
       description: |
@@ -1755,7 +1953,7 @@ components:
     # ---- Users
     User:
       type: object
-      required: [id, name, email, role, created_at]
+      required: [id, name, email, role, email_verified, created_at]
       properties:
         id:
           type: integer
@@ -1767,6 +1965,9 @@ components:
           format: email
         role:
           $ref: '#/components/schemas/Role'
+        email_verified:
+          type: boolean
+          description: Whether the user can sign in; new accounts remain unverified until the emailed link is used.
         coverage_area_id:
           type: integer
           nullable: true
@@ -1791,11 +1992,11 @@ components:
           format: password
           minLength: 8
           maxLength: 72
+          description: Must contain at least one number and one special character.
           writeOnly: true
         coverage_area_id:
           type: integer
           minimum: 1
-          nullable: true
     LoginRequest:
       type: object
       required: [email, password]
@@ -1807,6 +2008,59 @@ components:
           type: string
           format: password
           writeOnly: true
+    PasswordResetRequest:
+      type: object
+      required: [current_password, new_password]
+      properties:
+        current_password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 72
+        new_password:
+          type: string
+          format: password
+          minLength: 8
+          maxLength: 72
+          writeOnly: true
+    ForgotPasswordRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+    EmailAddressRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+    RegistrationResponse:
+      type: object
+      required: [verification_required, email, message]
+      properties:
+        verification_required:
+          type: boolean
+          enum: [true]
+        email:
+          type: string
+          format: email
+        message:
+          type: string
+    MessageResponse:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+    AuthConfiguration:
+      type: object
+      required: [password_recovery_enabled]
+      properties:
+        password_recovery_enabled:
+          type: boolean
     AuthResponse:
       type: object
       required: [token, user]
@@ -1939,9 +2193,99 @@ components:
         note:
           type: string
           description: Plain-language caveat. Never states that the street is safe.
+    StreetAddress:
+      type: object
+      required: [street, city, region, country, formatted]
+      properties:
+        house_number:
+          type: string
+          nullable: true
+        street:
+          type: string
+        barangay:
+          type: string
+          nullable: true
+          description: Present only when available from a coverage area or OpenStreetMap address tags.
+        coverage_area:
+          type: string
+          nullable: true
+        city:
+          type: string
+        region:
+          type: string
+        country:
+          type: string
+        tags:
+          type: object
+          additionalProperties:
+            oneOf:
+              - type: string
+              - type: array
+                items:
+                  type: string
+        formatted:
+          type: string
+          description: Best available street-level address. House numbers and barangays may be absent from OSM.
+    StreetCatalogSummary:
+      type: object
+      required: [street_catalog_count, named_street_count, unnamed_segment_count, road_segment_count, named_road_segment_count, source, generated_at, attribution]
+      properties:
+        street_catalog_count:
+          type: integer
+          description: Number of selectable catalog records, including grouped named streets and individually addressable unnamed segments.
+        named_street_count:
+          type: integer
+        unnamed_segment_count:
+          type: integer
+        road_segment_count:
+          type: integer
+        named_road_segment_count:
+          type: integer
+        source:
+          type: string
+          enum: [OpenStreetMap]
+        generated_at:
+          type: string
+          format: date-time
+        attribution:
+          type: string
+    StreetSummary:
+      type: object
+      required: [id, name, address, latitude, longitude]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        address:
+          $ref: '#/components/schemas/StreetAddress'
+        latitude:
+          type: number
+          nullable: true
+        longitude:
+          type: number
+          nullable: true
+        segment_count:
+          type: integer
+        highway_types:
+          type: array
+          items:
+            type: string
+        attributes:
+          type: object
+          additionalProperties:
+            oneOf:
+              - type: string
+              - type: array
+                items:
+                  type: string
+        osm_source:
+          type: string
+          nullable: true
     Street:
       type: object
-      required: [id, name, coverage_area_id, is_active, flood_status, created_at]
+      description: Citywide Cagayan de Oro road catalog from OpenStreetMap, including named streets and unnamed mapped road segments.
+      required: [id, name, coverage_area_id, address, is_active, flood_status, created_at]
       properties:
         id:
           type: integer
@@ -1950,6 +2294,14 @@ components:
           type: string
         coverage_area_id:
           type: integer
+          nullable: true
+          description: Null for citywide OSM streets not assigned to a FloodFlow coverage area.
+        catalog_id:
+          type: integer
+          nullable: true
+          description: Stable catalog identifier for an imported OpenStreetMap street or road segment.
+        address:
+          $ref: '#/components/schemas/StreetAddress'
         latitude:
           type: number
           format: double
@@ -1967,6 +2319,41 @@ components:
           description: Streets that connect to this one, used for bypass suggestions.
           items:
             type: integer
+        segment_count:
+          type: integer
+          minimum: 1
+          description: Number of OSM road segments represented by this street entry.
+        highway_types:
+          type: array
+          items:
+            type: string
+        way_ids:
+          type: array
+          items:
+            type: integer
+        locations:
+          type: array
+          items:
+            type: object
+            required: [way_id, latitude, longitude]
+            properties:
+              way_id:
+                type: integer
+              latitude:
+                type: number
+              longitude:
+                type: number
+        attributes:
+          type: object
+          additionalProperties:
+            oneOf:
+              - type: string
+              - type: array
+                items:
+                  type: string
+        osm_source:
+          type: string
+          nullable: true
         is_active:
           type: boolean
         flood_status:
@@ -2015,6 +2402,7 @@ components:
         coverage_area_id:
           type: integer
           minimum: 1
+          nullable: true
         latitude:
           type: number
           format: double
@@ -2040,6 +2428,8 @@ components:
           type: integer
         name:
           type: string
+        address:
+          $ref: '#/components/schemas/StreetAddress'
         level:
           $ref: '#/components/schemas/FloodLevel'
         active_report_count:
@@ -2058,6 +2448,8 @@ components:
       properties:
         street_id:
           type: integer
+        street_details:
+          $ref: '#/components/schemas/StreetSummary'
         computed_at:
           type: string
           format: date-time
@@ -2167,6 +2559,12 @@ components:
         description:
           type: string
           nullable: true
+        location_details:
+          type: string
+          nullable: true
+          description: House number, block, intersection or landmark within the street.
+        street_details:
+          $ref: '#/components/schemas/StreetSummary'
         observed_at:
           type: string
           format: date-time
@@ -2215,6 +2613,9 @@ components:
         description:
           type: string
           maxLength: 500
+        location_details:
+          type: string
+          maxLength: 300
         observed_at:
           type: string
           format: date-time
@@ -2228,6 +2629,9 @@ components:
         description:
           type: string
           maxLength: 500
+        location_details:
+          type: string
+          maxLength: 300
         observed_at:
           type: string
           format: date-time
@@ -2358,8 +2762,11 @@ components:
           type: integer
         coverage_area_id:
           type: integer
+          nullable: true
           readOnly: true
           description: Copied from the street.
+        street_details:
+          $ref: '#/components/schemas/StreetSummary'
         report_id:
           type: integer
           nullable: true
@@ -2368,6 +2775,9 @@ components:
           $ref: '#/components/schemas/AssistanceType'
         description:
           type: string
+        location_details:
+          type: string
+          maxLength: 300
         contact_number:
           type: string
         number_of_people:
@@ -2411,6 +2821,9 @@ components:
           type: string
           minLength: 5
           maxLength: 500
+        location_details:
+          type: string
+          maxLength: 300
         contact_number:
           type: string
           pattern: '^[0-9+() -]{7,20}$'
@@ -2428,6 +2841,9 @@ components:
           type: string
           minLength: 5
           maxLength: 500
+        location_details:
+          type: string
+          maxLength: 300
         contact_number:
           type: string
           pattern: '^[0-9+() -]{7,20}$'

@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: floodflow-cdo
+    runtime: node
+    plan: free
+    branch: frontend
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: 22.13.0
+      - key: DISABLE_DEMO_ACCOUNTS
+        value: "true"
+      - key: DISABLE_PASSWORD_RECOVERY
+        value: "false"
+      - key: ADMIN_EMAIL
+        value: admin@floodflow.mark
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        value: byangbyanglim@gmail.com
+      - key: BREVO_SENDER_NAME
+        value: FloodFlow CDO
+      - key: APP_BASE_URL
+        value: https://floodflow-cdo.onrender.com

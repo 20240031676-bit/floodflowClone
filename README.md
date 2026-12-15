@@ -1,150 +1,151 @@
-# FloodFlow CDO API
+# FloodFlow CDO
 
-A community flood alert API for Cagayan de Oro. Commuters and barangay officials report floods on
-streets, admins verify the reports, and the API works out each street's current flood status,
-suggests bypass streets, publishes rain advisories and takes requests for assistance.
+Community flood reporting website and API for Cagayan de Oro. The live prototype
+is available at [floodflow-cdo.onrender.com](https://floodflow-cdo.onrender.com).
 
-**ITCC 14 final project, Group MojoGojo:** Mark Dichos (Leader), Andrei Nacaya, Denz Macasero, Dann Roa.
+## Project deliverables
 
-The full contract is the OpenAPI file in [`docs/ITCC14API_MojoGojo_Final.yaml`](docs/ITCC14API_MojoGojo_Final.yaml).
-This server implements all 18 paths and 36 operations in it.
+- [Project write-up](deliverables/FloodFlow_CDO_Project_Writeup.docx)
+- [Presentation](deliverables/FloodFlow_CDO_Project_Presentation.pptx)
 
-## Run it
+The write-up is a draft for the course submission. Complete its instructor, date,
+member-profile, and schedule details, replace the MongoDB screenshot placeholders
+with genuine evidence, and update the table of contents in Word before submitting.
+MongoDB is not integrated into the hosted application; the live app uses SQLite.
 
-You need Node.js 20 or newer (built and tested on Node 22).
+## Requirements
 
-```bash
-npm install
+- Node.js 22.13.0 or later
+- npm (included with Node.js)
+- Internet access for OpenStreetMap map tiles and external routing services
+
+## Run locally
+
+1. Clone this repository and open its folder:
+
+   ```sh
+   git clone https://github.com/20240031676-bit/floodflowClone.git
+   cd floodflowClone
+   ```
+
+2. Install dependencies:
+
+   ```sh
+   npm install
+   ```
+
+3. Start the website:
+
+   ```sh
+   npm start
+   ```
+
+4. Open [http://localhost:3000](http://localhost:3000) in a browser.
+
+For development with automatic server restarts when files change, run `npm run dev`.
+
+The server creates its SQLite database automatically at `data/floodflow.sqlite` on first run. Keep the `data` directory writable. Database files are ignored by Git.
+
+FloodFlow stores users, streets, reports, requests, advisories, notifications,
+and coverage areas in separate SQLite tables. Existing installations are
+migrated from the legacy JSON snapshot tables automatically. See the
+[database layout and migration notes](docs/database.md) for the table map and
+backup guidance.
+
+New signups must verify their email before signing in. Verification links expire
+after 24 hours; configure the Brevo settings below to send them.
+
+### Local administrator login
+
+For local development only, a new database includes a seeded administrator:
+
+- Email: `admin@floodflow.local`
+- Password: `admin1234`
+
+These demo credentials are not used by the hosted site. To configure a separate
+local administrator, set both `ADMIN_EMAIL` and `ADMIN_PASSWORD` before starting
+the server. The password must be 16–72 characters. For example, in PowerShell:
+
+```powershell
+$env:ADMIN_EMAIL = "admin@floodflow.mark"
+$env:ADMIN_PASSWORD = "ADMIN1234isthePassword"
 npm start
 ```
 
-| What | Where |
-| --- | --- |
-| API base URL | `http://localhost:3000/api` |
-| Swagger UI (try the endpoints in the browser) | `http://localhost:3000/api` |
+Do not commit a real password or paste it into chat. When `DISABLE_DEMO_ACCOUNTS`
+is set to `true`, the seeded local demo accounts are removed.
 
-For auto-restart while coding, use `npm run dev`.
+## Hosted administrator login
 
-### First login
+The Render service is configured with this administrator email:
+`admin@floodflow.mark`. Its password is managed privately in Render as the
+`ADMIN_PASSWORD` environment secret; it is intentionally not stored in this
+repository or documented here.
 
-The spec says admins are made by promoting an existing user, so the very first admin has to come from
-somewhere. On the first start, when the database is empty, the server creates one:
+To set or reset the hosted admin password:
 
-| Email | Password |
-| --- | --- |
-| `admin@floodflow.example` | `Admin12345!` |
+1. Open the `floodflow-cdo` web service in the Render dashboard.
+2. Go to **Environment** and set `ADMIN_PASSWORD` to a unique password of
+   16–72 characters.
+3. Save the change and wait for the deployment to finish and show **Live**.
+4. Sign in at [floodflow-cdo.onrender.com](https://floodflow-cdo.onrender.com)
+   using `admin@floodflow.mark` and the password you just configured.
 
-It also adds sample data from the spec's own examples: the **Carmen** coverage area and **Villarin
-Street** / **Max Suniel Street**. Change any of this with environment variables (see below), and
-change the admin password before using this for real.
+The application synchronizes the configured password when it starts. Password
+recovery and changing the managed admin password inside the app are disabled;
+change the Render secret instead. Render also disables and removes seeded demo
+accounts at startup.
 
-### Try it with curl
+## Configuration
 
-```bash
-# 1. Log in and keep the token
-TOKEN=$(curl -s -X POST http://localhost:3000/api/auth/login \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"admin@floodflow.example","password":"Admin12345!"}' | node -pe 'JSON.parse(require("fs").readFileSync(0)).token')
+Runtime settings:
 
-# 2. Report a flood on street 1
-curl -s -X POST http://localhost:3000/api/reports \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"street_id":1,"severity":"moderate","description":"Knee-deep near the school gate."}'
-
-# 3. The street's flood_status now reflects it
-curl -s http://localhost:3000/api/streets/1 -H "Authorization: Bearer $TOKEN"
-```
-
-In Swagger UI, log in with `POST /auth/login`, copy the `token`, click **Authorize** and paste it.
-
-## How it works
-
-**Roles.** `commuter` (default for anyone who registers) and `admin`.
-
-**Street flood status is computed, never stored.** A report counts for 6 hours after `observed_at`.
-The street level is the highest severity among active `pending`/`verified` reports. If none are left but a
-report was marked `resolved`, the level is `clear`. Otherwise it is `no_recent_reports`, which means
-*unknown*, never "safe". Rejected reports do not count. Any create, edit, verify, reject, resolve or
-delete changes the result immediately.
-
-**Bypass suggestions** (`GET /streets/{id}/bypasses`) come from the street's `connected_street_ids`:
-inactive streets and `high`/`severe` streets are dropped, the rest are ordered `clear`, `low`,
-`moderate`, `no_recent_reports`. They are suggestions only and always carry a disclaimer.
-
-**Reports.** Created as `pending`. Owners edit or delete only their own pending reports and can mark their
-own `pending`/`verified` report `resolved`. Admins can edit or delete anything and verify or reject
-(`PATCH /reports/{id}/verification`; a reason is required to reject; resolved reports cannot be
-verified or rejected).
-
-**Assistance requests** move `open -> acknowledged -> in_progress -> resolved`, one step at a time, and
-can be `cancelled` from any non-final status. `resolved` and `cancelled` are final. Owners can only cancel;
-admins do the rest and are recorded in `handled_by`.
-
-**Visibility.** Commuters see only their own assistance requests, only active advisories, no inactive
-coverage areas or streets, and no one else's rejected reports.
-
-**Deleting things** follows the rules written in the spec (for example, deleting a user keeps their
-reports with `reporter_id: null` and cancels their open assistance requests).
-
-**Errors** always use the spec's `Error` shape: `{ "status": 400, "error": "Bad Request", "message": "...", "details": [{ "field": "...", "issue": "..." }] }`.
-
-**Lists** accept `page` and `limit` (default 20, max 100) and return the total in the `X-Total-Count` header.
-
-## Project layout
-
-```
-server.js                    starts the server
-app.js                       Express setup, Swagger UI, error handling
-docs/                        the OpenAPI file (the contract)
-src/
-  routes/auth.js             Auth                 - Mark Dichos
-  routes/users.js            Users                - Mark Dichos
-  routes/coverageAreas.js    Coverage Areas       - Dann Roa
-  routes/streets.js          Streets + bypasses   - Andrei Nacaya
-  routes/reports.js          Flood reports        - Andrei Nacaya
-  routes/advisories.js       Advisories           - Denz Macasero
-  routes/assistanceRequests.js  Assistance requests - Denz Macasero
-  floodStatus.js             computes a street's flood status
-  auth.js                    JWT, password hashing, auth middleware
-  validate.js                request validation
-  views.js                   record -> response shape
-  db.js, seed.js             data store and first-run data
-test/                        automated tests
-```
-
-## Tests
-
-```bash
-npm test
-```
-
-35 tests cover every route and the business rules above. Each response is also checked against the
-schemas in the OpenAPI file (required fields, types, enums, documented status codes), so the code and the
-spec cannot silently drift apart. The tests use an in-memory database and leave no files behind.
-
-## Settings (environment variables)
-
-| Variable | Default | Meaning |
+| Variable | Default | Purpose |
 | --- | --- | --- |
-| `PORT` | `3000` | Port to listen on |
-| `JWT_SECRET` | a built-in dev value | Secret used to sign tokens. **Set your own.** |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | `admin@floodflow.example` / `Admin12345!` | First admin account (only used when the database is empty) |
-| `SEED_SAMPLE` | on | Set to `false` to skip the sample area and streets |
-| `DB_FILE` | `data/db.json` | Where data is saved. Empty (`DB_FILE=`) means memory only |
+| `PORT` | `3000` | HTTP port for the site and API |
+| `FLOODFLOW_DB_PATH` | `data/floodflow.sqlite` | Location of the SQLite database |
+| `DISABLE_DEMO_ACCOUNTS` | unset | Set to `true` to remove seeded development accounts |
+| `DISABLE_PASSWORD_RECOVERY` | unset | Set to `true` to disable unauthenticated password resets |
+| `ADMIN_EMAIL` | unset | Email for the managed administrator account; Render sets `admin@floodflow.mark` |
+| `ADMIN_PASSWORD` | unset | Managed administrator password; set it as a secret, 16–72 characters |
+| `BREVO_API_KEY` | unset | Brevo API key used to send account-verification and recovery emails; keep it secret |
+| `BREVO_SENDER_EMAIL` | unset | Verified sender address configured in Brevo |
+| `BREVO_SENDER_NAME` | `FloodFlow CDO` | Display name for outgoing email |
+| `APP_BASE_URL` | request host | Public site origin used to construct verification links |
 
-## Notes and decisions
+Example on Linux or macOS:
 
-- **Storage** is a JSON file (`data/db.json`, ignored by git) so the project needs no database server.
-  Delete the file to start fresh. For a larger deployment, the PostgreSQL plan from the proposal would replace
-  `src/db.js`.
-- **No extra packages.** JWT signing and password hashing (scrypt) use Node's built-in `crypto`, and CORS
-  is a few lines in `app.js`, so the only dependencies are `express`, `swagger-ui-express` and `yamljs`.
-- **Where the spec was open to interpretation:**
-  - An `{id}` that is not a positive integer returns **404**, because the spec documents no 400 for those routes.
-  - Sending a field the schema does not define (for example `flood_status` on a street, or `status` on an
-    assistance request edit) returns **400**.
-  - Assistance statuses must go one step at a time (open to resolved directly is a 409).
-  - `connected_street_ids` must point to streets that already exist, so create the streets first and link them
-    with `PATCH /streets/{id}`.
-  - Commuters get 404 for an inactive coverage area or street, the same as if it did not exist.
-- This API is not a replacement for emergency hotlines.
+```sh
+PORT=8080 FLOODFLOW_DB_PATH=./data/dev.sqlite npm start
+```
+
+Then open `http://localhost:8080`.
+
+## API documentation and tests
+
+- API documentation: [http://localhost:3000/api-docs/](http://localhost:3000/api-docs/)
+- [OpenAPI YAML contract](docs/ITCC14API_MojoGojo_Final.yaml)
+- [Interactive API reference (HTML)](docs/ITCC14API_MojoGojo_Final.html)
+- [API reference (PDF)](docs/ITCC14API_MojoGojo_Final.pdf)
+- Run the automated tests:
+
+  ```sh
+  npm test
+  ```
+
+The map uses OpenStreetMap tiles through the server, with a direct OpenStreetMap tile fallback if the proxy fails. Directions use the OSRM routing service; both require internet access. Location sharing also requires browser location permission.
+
+## Deploy to Render
+
+The included [render.yaml](render.yaml) defines a free Render web service from the
+`frontend` branch. Connect the repository
+[`20240031676-bit/floodflowClone`](https://github.com/20240031676-bit/floodflowClone)
+to a Render Blueprint. Render installs dependencies with `npm ci` and starts the
+app with `npm start`. Add `ADMIN_PASSWORD` in the service's **Environment**
+settings; Render keeps this value private. Pushes to `frontend` trigger deployments.
+
+The free service uses an ephemeral filesystem, so SQLite data can be lost when the service restarts or deploys. Use persistent storage before relying on it for real reports or accounts.
+
+## Street data
+
+The included Cagayan de Oro street catalog is derived from OpenStreetMap. See [data/README.md](data/README.md) for its source, attribution, and regeneration instructions.
