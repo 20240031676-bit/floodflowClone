@@ -39,7 +39,7 @@ test("password reset rejects the old password and accepts the new password", asy
     },
     body: JSON.stringify({
       current_password: "commuter1234",
-      new_password: "commuter5678",
+      new_password: "commuter#5678",
     }),
   });
   assert.equal(reset.status, 200);
@@ -47,7 +47,7 @@ test("password reset rejects the old password and accepts the new password", asy
   const oldPasswordLogin = await login("commuter1234");
   assert.equal(oldPasswordLogin.status, 401);
 
-  const newPasswordLogin = await login("commuter5678");
+  const newPasswordLogin = await login("commuter#5678");
   assert.equal(newPasswordLogin.status, 200);
 
   const revokedSession = await fetch(`${baseUrl}/api/users/me`, {
@@ -85,7 +85,7 @@ test("password reset rejects the old password and accepts the new password", asy
   assert.equal(forgotReset.status, 200);
   const knownEmailReset = await forgotReset.json();
   assert.match(emailedPassword, /^(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/);
-  assert.equal((await login("commuter5678")).status, 401);
+  assert.equal((await login("commuter#5678")).status, 401);
   assert.equal((await login(emailedPassword)).status, 200);
 
   const registerRequest = () => fetch(`${baseUrl}/api/auth/register`, {
