@@ -474,14 +474,21 @@ app.post("/api/auth/register", async (req, res) => {
   if (coverage_area_id && (!selectedArea || !selectedArea.is_active)) return bad(res, 400, "Bad Request", "Choose an active coverage area.");
   const user = { id: newId(), name, email, password: hashPassword(password), role: "civilian", coverage_area_id: selectedArea?.id ?? null, profile_completed: false, created_at: now() };
   const verificationToken = issueEmailVerification(user);
+  users.push(user);
   try {
+    try {
+      await saveAppState(false);
+    } catch (error) {
+      users = users.filter((item) => item !== user);
+      console.error("Could not save new account before email verification:", error.message);
+      return bad(res, 503, "Service Unavailable", "Your account could not be saved. Please try again.");
+    }
     await sendVerificationEmail(user.email, `${appBaseUrl(req)}/verify-email?token=${verificationToken}`);
   } catch (error) {
     console.error(error.message);
     if (error.status === 503) return bad(res, 503, "Service Unavailable", "Verification email is not configured yet.");
     return bad(res, 502, "Bad Gateway", "The verification email could not be sent. Try again later.");
   }
-  users.push(user);
   addNotification({ adminOnly: true, type: "account_created", title: "New account", description: `${user.name} registered and still needs to verify their email.`, page: "users", entityId: user.id });
   res.status(201).json({ verification_required: true, email: user.email, message: "Check your email and open the verification link before signing in." });
 });
