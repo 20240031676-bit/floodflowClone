@@ -268,6 +268,14 @@ if (process.env.DISABLE_DEMO_ACCOUNTS === "true") {
   users = users.filter((user) => !demoAccountEmails.has(user.email.toLocaleLowerCase("en")));
 }
 if (removedDemoAccountIds.length) startupStateChanged = true;
+{
+  const highestId = Math.max(0, ...[coverageAreas, coverageAreaSuggestions, users, reports, advisories, assistanceRequests, notifications]
+    .flat().map((item) => Number(item.id)).filter((id) => Number.isFinite(id) && id < 100000000));
+  if (nextId <= highestId) {
+    nextId = highestId + 1;
+    startupStateChanged = true;
+  }
+}
 function saveAppState(saveStreets = false) {
   savePersistedState({
     coverageAreas, coverageAreaSuggestions, users, streets, reports, advisories, assistanceRequests, notifications, nextId,
@@ -315,7 +323,12 @@ if (startupStateChanged || !hadPersistedState || seedStreetsInDatabase) {
 app.use((req, res, next) => {
   if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method) && req.path.startsWith("/api/")) {
     res.on("finish", () => {
-      if (res.statusCode < 400) saveAppState(req.path.startsWith("/api/streets"));
+      if (res.statusCode >= 400) return;
+      try {
+        saveAppState(req.path.startsWith("/api/streets"));
+      } catch (error) {
+        console.error("Could not save to the database:", error.message);
+      }
     });
   }
   next();
@@ -451,6 +464,70 @@ function bad(res, status, error, message, details) {
   if (details) body.details = details;
   return res.status(status).json(body);
 }
+// Input validation shared by the create/update routes. Each returns an error message or null.
+const SEVERITIES = ["low", "moderate", "high", "severe"];
+const ADVISORY_TYPES = ["rain", "flood_warning", "evacuation", "general"];
+const ADVISORY_LEVELS = ["info", "watch", "warning", "critical"];
+const REQUEST_TYPES = ["rescue", "evacuation", "medical", "supplies", "other"];
+const DISTRICTS = ["first_district", "second_district"];
+const has = (body, key) => body[key] !== undefined;
+function checkText(value, label, min, max, required) {
+  if (value === undefined || value === null) return required ? `${label} is required.` : null;
+  if (typeof value !== "string") return `${label} must be text.`;
+  const length = value.trim().length;
+  if (length < min) return min > 1 ? `${label} must contain at least ${min} characters.` : `${label} is required.`;
+  if (length > max) return `${label} must be ${max} characters or fewer.`;
+  return null;
+}
+function checkChoice(value, label, options, required) {
+  if (value === undefined || value === null) return required ? `${label} is required.` : null;
+  return options.includes(value) ? null : `${label} must be one of: ${options.join(", ")}.`;
+}
+function reportInputError(body, creating) {
+  return checkChoice(body.severity, "Severity", SEVERITIES, creating)
+    || checkText(body.description, "Description", 0, 500, false)
+    || checkText(body.location_details, "Location details", 0, 500, false);
+}
+function assistanceInputError(body, creating) {
+  if ((creating || has(body, "number_of_people")) && !(Number.isInteger(body.number_of_people) && body.number_of_people >= 1 && body.number_of_people <= 100)) {
+    return "Number of people must be a whole number from 1 to 100.";
+  }
+  if ((creating || has(body, "contact_number")) && !(typeof body.contact_number === "string" && /^[0-9+() -]{7,20}$/.test(body.contact_number.trim()))) {
+    return "Contact number must be 7 to 20 characters: digits, +, (, ), spaces or -.";
+  }
+  return checkChoice(body.request_type, "Request type", REQUEST_TYPES, creating)
+    || checkText(body.description, "Description", 5, 500, creating)
+    || checkText(body.location_details, "Location details", 0, 500, false);
+}
+function advisoryInputError(body, creating) {
+  for (const key of ["starts_at", "expires_at"]) {
+    if (has(body, key) && Number.isNaN(new Date(body[key]).getTime())) return `${key} must be a valid date and time.`;
+  }
+  if (creating && !has(body, "expires_at")) return "expires_at is required.";
+  return checkText(body.title, "Title", 3, 150, creating)
+    || checkText(body.message, "Message", 3, 1000, creating)
+    || checkChoice(body.advisory_type, "Advisory type", ADVISORY_TYPES, creating)
+    || checkChoice(body.level, "Level", ADVISORY_LEVELS, creating);
+}
+function coverageAreaInputError(body, creating, currentId = null) {
+  const error = checkText(body.name, "Name", 2, 100, creating)
+    || checkText(body.barangay, "Barangay", 2, 100, creating)
+    || checkText(body.city, "City", 2, 100, false)
+    || checkChoice(body.district, "District", DISTRICTS, creating)
+    || checkText(body.description, "Description", 0, 500, false);
+  if (error) return error;
+  if (has(body, "barangay")) {
+    const barangay = body.barangay.trim().toLocaleLowerCase("en");
+    const city = String(body.city || coverageAreas.find((area) => area.id === currentId)?.city || "Cagayan de Oro").trim().toLocaleLowerCase("en");
+    if (coverageAreas.some((area) => area.id !== currentId && String(area.barangay || "").toLocaleLowerCase("en") === barangay && String(area.city || "").toLocaleLowerCase("en") === city)) {
+      return "DUPLICATE";
+    }
+  }
+  return null;
+}
+// Allowed assistance status moves: forward one step at a time, or cancel while still open.
+const ASSISTANCE_NEXT = { open: ["acknowledged", "cancelled"], acknowledged: ["in_progress", "cancelled"], in_progress: ["resolved", "cancelled"], resolved: [], cancelled: [] };
+
 function responderOrAdmin(req, res, next) {
   if (!["admin", "responder"].includes(req.user.role)) return bad(res, 403, "Forbidden", "You do not have permission to perform this action.");
   next();
@@ -611,6 +688,7 @@ app.patch("/api/users/me/password", auth, (req, res) => {
   const newPassword = typeof req.body.new_password === "string" ? req.body.new_password : "";
   if (!verifyPassword(req.user.password, currentPassword)) return bad(res, 400, "Bad Request", "The current password is incorrect.");
   if (newPassword.length < 8 || newPassword.length > 72) return bad(res, 400, "Bad Request", "The new password must contain 8 to 72 characters.");
+  if (!isSignupPassword(newPassword)) return bad(res, 400, "Bad Request", "The new password must include a number and a special character.");
   if (verifyPassword(req.user.password, newPassword)) return bad(res, 400, "Bad Request", "The new password must be different from the current password.");
   req.user.password = hashPassword(newPassword);
   for (const [token, user] of tokens) {
@@ -668,9 +746,9 @@ app.put("/api/users/:id", auth, admin, (req, res) => {
   if (req.body.email !== undefined && users.some((user) => user.id !== u.id && user.email.toLowerCase() === String(req.body.email).toLowerCase())) {
     return bad(res, 409, "Conflict", "An account with that email already exists.");
   }
+  if (req.body.role !== undefined && !["civilian", "responder", "admin"].includes(req.body.role)) return bad(res, 400, "Bad Request", "Invalid user role.");
   const fields = ["name", "email", "role", "coverage_area_id"];
   for (const field of fields) if (req.body[field] !== undefined) u[field] = req.body[field];
-  if (!new Set(["civilian", "responder", "admin"]).has(u.role)) return bad(res, 400, "Bad Request", "Invalid user role.");
   if (req.body.coverage_area_id !== undefined) u.coverage_area_id = req.body.coverage_area_id ? Number(req.body.coverage_area_id) : null;
   res.json(publicUser(u));
 });
@@ -690,7 +768,11 @@ app.delete("/api/users/me/profile-photo", auth, (req, res) => { database.prepare
 app.get("/api/coverage-areas/options", (req, res) => res.json(coverageAreas.filter((area) => area.is_active).map(({ id, name, barangay, city }) => ({ id, name, barangay, city }))));
 app.get("/api/coverage-areas", auth, (req, res) => res.json(coverageAreas));
 app.post("/api/coverage-areas", auth, admin, (req, res) => {
-  const area = { id: newId(), ...req.body, city: req.body.city || "Cagayan de Oro", is_active: req.body.is_active !== false, created_at: now() };
+  const inputError = coverageAreaInputError(req.body, true);
+  if (inputError === "DUPLICATE") return bad(res, 409, "Conflict", "That barangay is already a coverage area.");
+  if (inputError) return bad(res, 400, "Bad Request", inputError);
+  const { name, barangay, city, district, is_coastal_riverfront, description, is_active } = req.body;
+  const area = { id: newId(), name: name.trim(), barangay: barangay.trim(), city: (city || "").trim() || "Cagayan de Oro", district, is_coastal_riverfront: is_coastal_riverfront === true, description: description ?? null, is_active: is_active !== false, created_at: now() };
   coverageAreas.push(area);
   users.filter((user) => user.id !== req.user.id).forEach((user) => addNotification({ userId: user.id, type: "coverage_area", title: "New coverage area", description: `${area.name} in ${area.barangay}, ${area.city} is now available.`, page: "coverage", entityId: area.id }));
   res.status(201).json(area);
@@ -739,7 +821,17 @@ app.patch("/api/coverage-area-suggestions/:id", auth, admin, (req, res) => {
   res.json(suggestion);
 });
 app.get("/api/coverage-areas/:id", auth, (req, res) => { const a = findCoverage(req.params.id); if (!a) return bad(res, 404, "Not Found", "Resource not found."); res.json(a); });
-app.put("/api/coverage-areas/:id", auth, admin, (req, res) => { const a = findCoverage(req.params.id); if (!a) return bad(res, 404, "Not Found", "Resource not found."); Object.assign(a, req.body); res.json(a); });
+app.put("/api/coverage-areas/:id", auth, admin, (req, res) => {
+  const a = findCoverage(req.params.id);
+  if (!a) return bad(res, 404, "Not Found", "Resource not found.");
+  const inputError = coverageAreaInputError(req.body, false, a.id);
+  if (inputError === "DUPLICATE") return bad(res, 409, "Conflict", "That barangay is already a coverage area.");
+  if (inputError) return bad(res, 400, "Bad Request", inputError);
+  for (const field of ["name", "barangay", "city", "district", "is_coastal_riverfront", "description", "is_active"]) {
+    if (req.body[field] !== undefined) a[field] = typeof req.body[field] === "string" && field !== "description" ? req.body[field].trim() : req.body[field];
+  }
+  res.json(a);
+});
 app.delete("/api/coverage-areas/:id", auth, admin, (req, res) => { const i = coverageAreas.findIndex((a) => a.id === Number(req.params.id)); if (i < 0) return bad(res, 404, "Not Found", "Resource not found."); if (streets.some((s) => s.coverage_area_id === coverageAreas[i].id)) return bad(res, 409, "Conflict", "The coverage area has existing streets."); coverageAreas.splice(i, 1); res.status(204).send(); });
 
 // Street catalog and nearby-alternative routes
@@ -761,6 +853,9 @@ app.get("/api/streets", auth, (req, res) => {
     const level = computeStreetStatus(s).level;
     return req.query.flood_level === "high_risk" ? ["high", "severe"].includes(level) : level === req.query.flood_level;
   });
+  for (const key of ["page", "limit"]) {
+    if (req.query[key] !== undefined && !/^\d+$/.test(String(req.query[key]))) return bad(res, 400, "Bad Request", `${key} must be a whole number.`);
+  }
     const page = Math.max(1, Number(req.query.page || 1)), limit = Math.min(1000, Math.max(1, Number(req.query.limit || 20)));
   res.json(list.slice((page - 1) * limit, page * limit).map(withStreetStatus));
 });
@@ -776,7 +871,7 @@ app.get("/api/streets/summary", auth, (req, res) => res.json({
 }));
 app.post("/api/streets", auth, admin, (req, res) => { const area = findCoverage(req.body.coverage_area_id); if (!area) return bad(res, 404, "Not Found", "Resource not found."); if (!area.is_active) return bad(res, 409, "Conflict", "Coverage area is inactive."); const s = { id: newId(), ...req.body, is_active: req.body.is_active !== false, connected_street_ids: req.body.connected_street_ids || [], created_at: now(), flood_status: null }; streets.push(s); res.status(201).json(withStreetStatus(s)); });
 app.get("/api/streets/:id", auth, (req, res) => { const s = findStreet(req.params.id); if (!s) return bad(res, 404, "Not Found", "Resource not found."); res.json(withStreetStatus(s)); });
-app.patch("/api/streets/:id", auth, admin, (req, res) => { const s = findStreet(req.params.id); if (!s) return bad(res, 404, "Not Found", "Resource not found."); Object.assign(s, req.body); res.json(withStreetStatus(s)); });
+app.patch("/api/streets/:id", auth, admin, (req, res) => { const s = findStreet(req.params.id); if (!s) return bad(res, 404, "Not Found", "Resource not found."); const nameError = checkText(req.body.name, "Street name", 1, 200, false); if (nameError) return bad(res, 400, "Bad Request", nameError); Object.assign(s, req.body); res.json(withStreetStatus(s)); });
 app.delete("/api/streets/:id", auth, admin, (req, res) => { const s = findStreet(req.params.id); if (!s) return bad(res, 404, "Not Found", "Resource not found."); if (reports.some((r) => r.street_id === s.id) || assistanceRequests.some((a) => a.street_id === s.id)) return bad(res, 409, "Conflict", "Street has existing reports or assistance requests."); const i = streets.indexOf(s); streets.splice(i, 1); streets.forEach((x) => x.connected_street_ids = (x.connected_street_ids || []).filter((id) => id !== s.id)); res.status(204).send(); });
 app.get("/api/streets/:id/bypasses", auth, (req, res) => {
   const s = findStreet(req.params.id); if (!s) return bad(res, 404, "Not Found", "Resource not found.");
@@ -843,6 +938,8 @@ app.get("/api/reports", auth, (req, res) => {
   res.json(list.map(withReportStreet));
 });
 app.post("/api/reports", auth, (req, res) => {
+  const inputError = reportInputError(req.body, true);
+  if (inputError) return bad(res, 400, "Bad Request", inputError);
   const street = findStreet(req.body.street_id);
   if (!street || !street.is_active) return bad(res, 404, "Not Found", "Resource not found.");
   const observed = req.body.observed_at ? new Date(req.body.observed_at) : new Date();
@@ -876,6 +973,12 @@ app.patch("/api/reports/:id", auth, (req, res) => {
   if (req.user.role !== "admin" && report.reporter_id !== req.user.id) return bad(res, 403, "Forbidden", "You do not have permission to perform this action.");
   if (req.user.role !== "admin" && report.status !== "pending" && req.body.status !== "resolved") return bad(res, 403, "Forbidden", "Only pending reports can be edited.");
   if (["rejected", "resolved"].includes(report.status) && req.body.status === "resolved") return bad(res, 409, "Conflict", "This report cannot be marked resolved.");
+  const inputError = reportInputError(req.body, false);
+  if (inputError) return bad(res, 400, "Bad Request", inputError);
+  if (req.body.observed_at !== undefined) {
+    const observed = new Date(req.body.observed_at).getTime();
+    if (Number.isNaN(observed) || observed > Date.now() || observed < Date.now() - 24 * 3600000) return bad(res, 400, "Bad Request", "Observed time must be within the last 24 hours.");
+  }
   if (req.body.status) {
     if (req.body.status !== "resolved") return bad(res, 400, "Bad Request", "Only resolved status is accepted.");
     report.status = "resolved";
@@ -907,6 +1010,8 @@ app.patch("/api/reports/:id/verification", auth, admin, (req, res) => {
 // Advisory routes
 app.get("/api/advisories", auth, (req, res) => res.json(advisories.map((a) => ({ ...a, is_active: new Date(a.starts_at) <= new Date() && new Date() < new Date(a.expires_at) }))));
 app.post("/api/advisories", auth, admin, (req, res) => {
+  const inputError = advisoryInputError(req.body, true);
+  if (inputError) return bad(res, 400, "Bad Request", inputError);
   const starts = req.body.starts_at ? new Date(req.body.starts_at) : new Date();
   const expires = new Date(req.body.expires_at);
   if (expires <= starts) return bad(res, 400, "Bad Request", "Expiry must be later than start.");
@@ -916,12 +1021,14 @@ app.post("/api/advisories", auth, admin, (req, res) => {
   res.status(201).json(advisory);
 });
 app.get("/api/advisories/:id", auth, (req, res) => { const a = findAdvisory(req.params.id); if (!a) return bad(res, 404, "Not Found", "Resource not found."); res.json(a); });
-app.patch("/api/advisories/:id", auth, admin, (req, res) => { const a = findAdvisory(req.params.id); if (!a) return bad(res, 404, "Not Found", "Resource not found."); Object.assign(a, req.body); a.updated_at = now(); res.json(a); });
+app.patch("/api/advisories/:id", auth, admin, (req, res) => { const a = findAdvisory(req.params.id); if (!a) return bad(res, 404, "Not Found", "Resource not found."); const inputError = advisoryInputError(req.body, false); if (inputError) return bad(res, 400, "Bad Request", inputError); if (new Date(req.body.expires_at ?? a.expires_at) <= new Date(req.body.starts_at ?? a.starts_at)) return bad(res, 400, "Bad Request", "Expiry must be later than start."); Object.assign(a, req.body); a.updated_at = now(); res.json(a); });
 app.delete("/api/advisories/:id", auth, admin, (req, res) => { const i = advisories.findIndex((a) => a.id === Number(req.params.id)); if (i < 0) return bad(res, 404, "Not Found", "Resource not found."); advisories.splice(i, 1); res.status(204).send(); });
 
 // Assistance and live-location routes
 app.get("/api/assistance-requests", auth, (req, res) => res.json(( ["admin", "responder"].includes(req.user.role) ? assistanceRequests : assistanceRequests.filter((a) => a.requester_id === req.user.id)).map(withAssistanceStreet)));
 app.post("/api/assistance-requests", auth, (req, res) => {
+  const inputError = assistanceInputError(req.body, true);
+  if (inputError) return bad(res, 400, "Bad Request", inputError);
   const street = findStreet(req.body.street_id);
   if (!street) return bad(res, 404, "Not Found", "Resource not found.");
   const reportId = req.body.report_id ? Number(req.body.report_id) : null;
@@ -983,6 +1090,8 @@ app.patch("/api/assistance-requests/:id", auth, (req, res) => {
   const request = findAssistance(req.params.id);
   if (!request) return bad(res, 404, "Not Found", "Resource not found.");
   if (req.user.role !== "admin" && request.requester_id !== req.user.id) return bad(res, 403, "Forbidden", "You do not have permission.");
+  const inputError = assistanceInputError(req.body, false);
+  if (inputError) return bad(res, 400, "Bad Request", inputError);
   for (const field of ["request_type", "description", "location_details", "contact_number", "number_of_people"]) {
     if (req.body[field] !== undefined) request[field] = req.body[field];
   }
@@ -994,6 +1103,9 @@ app.patch("/api/assistance-requests/:id/status", auth, responderOrAdmin, (req, r
   const request = findAssistance(req.params.id);
   if (!request) return bad(res, 404, "Not Found", "Resource not found.");
   if (!["acknowledged", "in_progress", "resolved", "cancelled"].includes(req.body.status)) return bad(res, 400, "Bad Request", "Invalid status.");
+  if (!(ASSISTANCE_NEXT[request.status] || []).includes(req.body.status)) {
+    return bad(res, 409, "Conflict", `A request cannot go from ${request.status.replaceAll("_", " ")} to ${req.body.status.replaceAll("_", " ")}.`);
+  }
   request.status = req.body.status;
   request.status_note = req.body.status_note || null;
   request.handled_by = req.user.id;
