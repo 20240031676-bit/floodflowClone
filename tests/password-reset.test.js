@@ -1,25 +1,44 @@
+"use strict";
+
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
 const test = require("node:test");
+const {
+  createMemoryMongo,
+  stopMemoryMongo,
+  seedPersistedState,
+  loadApp,
+  minimalSeedState,
+} = require("./helpers/mongo");
 
 test("password reset rejects the old password and accepts the new password", async (t) => {
-  const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "floodflow-"));
-  const databasePath = path.join(temporaryDirectory, "test.sqlite");
-  process.env.FLOODFLOW_DB_PATH = databasePath;
+  const previousEnvironment = {
+    MONGODB_URI: process.env.MONGODB_URI,
+    BREVO_API_KEY: process.env.BREVO_API_KEY,
+    BREVO_SENDER_EMAIL: process.env.BREVO_SENDER_EMAIL,
+    DISABLE_PASSWORD_RECOVERY: process.env.DISABLE_PASSWORD_RECOVERY,
+    ADMIN_EMAIL: process.env.ADMIN_EMAIL,
+    ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
+  };
+  delete process.env.DISABLE_PASSWORD_RECOVERY;
+  delete process.env.ADMIN_EMAIL;
+  delete process.env.ADMIN_PASSWORD;
   process.env.PORT = "0";
 
-  const app = require("../server");
-  const database = require("../src/database").database;
+  const { memoryServer } = await createMemoryMongo("password_reset");
+  await seedPersistedState(minimalSeedState());
+  const app = await loadApp();
   const server = app.listen(0);
   t.after(async () => {
     await new Promise((resolve) => server.close(resolve));
-    if (database.isOpen) database.close();
-    fs.rmSync(temporaryDirectory, { recursive: true, force: true });
+    await stopMemoryMongo(memoryServer);
+    for (const [key, value] of Object.entries(previousEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
   await new Promise((resolve) => server.once("listening", resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  process.env.APP_BASE_URL = baseUrl;
 
   const login = async (password) => fetch(`${baseUrl}/api/auth/login`, {
     method: "POST",
