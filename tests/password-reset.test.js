@@ -172,7 +172,23 @@ test("password reset rejects the old password and accepts the new password", asy
 
   const verificationPage = await fetch(verificationLink);
   assert.equal(verificationPage.status, 200);
-  assert.match(await verificationPage.text(), /Your email is verified/);
+  const verificationPageHtml = await verificationPage.text();
+  assert.match(verificationPageHtml, /Confirm your email/);
+  assert.match(verificationPageHtml, /method="post" action="\/verify-email"/);
+  const stillUnverifiedLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "verified-user@example.test", password: "Testpass1!" }),
+  });
+  assert.equal(stillUnverifiedLogin.status, 403);
+  const verificationToken = new URL(verificationLink).searchParams.get("token");
+  const confirmedPage = await fetch(`${baseUrl}/verify-email`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: verificationToken }),
+  });
+  assert.equal(confirmedPage.status, 200);
+  assert.match(await confirmedPage.text(), /Your email is verified/);
   const verifiedLogin = await fetch(`${baseUrl}/api/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
