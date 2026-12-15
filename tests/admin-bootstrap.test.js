@@ -1,45 +1,54 @@
+"use strict";
+
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { DatabaseSync } = require("node:sqlite");
 const test = require("node:test");
+const {
+  createMemoryMongo,
+  stopMemoryMongo,
+  seedPersistedState,
+  loadApp,
+  minimalSeedState,
+  resetModules,
+} = require("./helpers/mongo");
 
 test("configured administrator is provisioned with a hashed password and recovery disabled", async (t) => {
-  const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "floodflow-"));
-  const databasePath = path.join(temporaryDirectory, "test.sqlite");
   const previousEnvironment = {
-    FLOODFLOW_DB_PATH: process.env.FLOODFLOW_DB_PATH,
+    MONGODB_URI: process.env.MONGODB_URI,
     DISABLE_DEMO_ACCOUNTS: process.env.DISABLE_DEMO_ACCOUNTS,
     DISABLE_PASSWORD_RECOVERY: process.env.DISABLE_PASSWORD_RECOVERY,
     ADMIN_EMAIL: process.env.ADMIN_EMAIL,
     ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
   };
-  process.env.FLOODFLOW_DB_PATH = databasePath;
+  const { memoryServer } = await createMemoryMongo("admin_bootstrap");
   process.env.DISABLE_DEMO_ACCOUNTS = "true";
   process.env.DISABLE_PASSWORD_RECOVERY = "true";
   process.env.ADMIN_EMAIL = "admin@example.test";
   process.env.ADMIN_PASSWORD = "a-secure-test-password-2026";
+  await seedPersistedState(minimalSeedState({
+    users: [],
+    reports: [],
+    advisories: [],
+    assistanceRequests: [],
+    notifications: [],
+  }));
 
   const servers = [];
-  let databaseModule;
   const startServer = async () => {
-    delete require.cache[require.resolve("../server")];
-    const server = require("../server").listen(0);
-    databaseModule = require("../src/database");
+    const app = await loadApp();
+    const server = app.listen(0);
     servers.push(server);
     await new Promise((resolve) => server.once("listening", resolve));
     return { server, baseUrl: `http://127.0.0.1:${server.address().port}` };
   };
   t.after(async () => {
     await Promise.all(servers.filter((server) => server.listening).map((server) => new Promise((resolve) => server.close(resolve))));
-    if (databaseModule?.database.isOpen) databaseModule.database.close();
+    await stopMemoryMongo(memoryServer);
     for (const [key, value] of Object.entries(previousEnvironment)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
-    fs.rmSync(temporaryDirectory, { recursive: true, force: true });
   });
+
   let { server, baseUrl } = await startServer();
 
   const login = await fetch(`${baseUrl}/api/auth/login`, {
@@ -97,9 +106,11 @@ test("configured administrator is provisioned with a hashed password and recover
   });
   assert.equal(rotatedPasswordLogin.status, 200);
 
-  const database = new DatabaseSync(databasePath);
-  const users = database.prepare("SELECT id, email, password, role FROM users ORDER BY id").all();
-  database.close();
+  await resetModules();
+  const database = require("../src/database");
+  await database.connect();
+  const users = await database.getDb().collection("users").find({}).sort({ _id: 1 }).toArray();
+  await database.close();
   assert.equal(users.length, 1);
   assert.equal(users[0].email, process.env.ADMIN_EMAIL);
   assert.equal(users[0].role, "admin");
