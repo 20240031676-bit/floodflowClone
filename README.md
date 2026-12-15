@@ -11,12 +11,12 @@ is available at [floodflow-cdo.onrender.com](https://floodflow-cdo.onrender.com)
 The write-up is a draft for the course submission. Complete its instructor, date,
 member-profile, and schedule details, replace the MongoDB screenshot placeholders
 with genuine evidence, and update the table of contents in Word before submitting.
-The repository includes an idempotent SQLite-to-MongoDB migration for moving the hosted data store.
 
 ## Requirements
 
 - Node.js 22.13.0 or later
 - npm (included with Node.js)
+- A MongoDB Atlas (or other MongoDB) connection string in `MONGODB_URI`
 - Internet access for OpenStreetMap map tiles and external routing services
 
 ## Run locally
@@ -34,36 +34,31 @@ The repository includes an idempotent SQLite-to-MongoDB migration for moving the
    npm install
    ```
 
-3. Start the website:
+3. Create a `.env` file with at least:
+
+   ```env
+   MONGODB_URI=mongodb+srv://USER:PASSWORD@CLUSTER.mongodb.net/floodflow
+   ```
+
+   Copy the URI from Atlas → Connect → Drivers (Node.js). Do not commit `.env`.
+
+4. Start the website:
 
    ```sh
    npm start
    ```
 
-4. Open [http://localhost:3000](http://localhost:3000) in a browser.
+5. Open [http://localhost:3000](http://localhost:3000) in a browser.
 
 For development with automatic server restarts when files change, run `npm run dev`.
 
-The source database is SQLite at `data/floodflow.sqlite`. Keep the `data` directory writable while exporting or migrating. Database files are ignored by Git.
-
-### Migrate to MongoDB
-
-Stop the application, set the target connection string, and run:
-
-```sh
-MONGODB_URI='mongodb+srv://USER:PASSWORD@CLUSTER/floodflow' npm run migrate:mongodb
-```
-
-Use `FLOODFLOW_DB_PATH` for a different SQLite backup and `MONGODB_DATABASE`
-for the target database. The command upserts every record by its original ID,
-copies photo binary data, recreates common indexes, prints source/target counts,
-and leaves SQLite unchanged.
-
 FloodFlow stores users, streets, reports, requests, advisories, notifications,
-and coverage areas in separate SQLite tables. Existing installations are
-migrated from the legacy JSON snapshot tables automatically. See the
-[database layout and migration notes](docs/database.md) for the table map and
-backup guidance.
+coverage areas, and photos in MongoDB collections. See the
+[database layout and migration notes](docs/database.md) for the collection map,
+indexes, and SQLite → MongoDB import script.
+
+New signups must verify their email before signing in. Verification links expire
+after 24 hours; configure the Brevo settings below to send them.
 
 ### Local administrator login
 
@@ -113,23 +108,39 @@ Runtime settings:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `3000` | HTTP port for the site and API |
-| `FLOODFLOW_DB_PATH` | `data/floodflow.sqlite` | Location of the SQLite database |
+| `MONGODB_URI` | unset (required) | MongoDB connection string; keep it secret |
+| `FLOODFLOW_DB_PATH` | `data/floodflow.sqlite` | SQLite file used only by `npm run migrate:mongo` |
 | `DISABLE_DEMO_ACCOUNTS` | unset | Set to `true` to remove seeded development accounts |
 | `DISABLE_PASSWORD_RECOVERY` | unset | Set to `true` to disable unauthenticated password resets |
 | `ADMIN_EMAIL` | unset | Email for the managed administrator account; Render sets `admin@floodflow.mark` |
 | `ADMIN_PASSWORD` | unset | Managed administrator password; set it as a secret, 16–72 characters |
+| `BREVO_API_KEY` | unset | Brevo API key used to send account-verification and recovery emails; keep it secret |
+| `BREVO_SENDER_EMAIL` | unset | Verified sender address configured in Brevo |
+| `BREVO_SENDER_NAME` | `FloodFlow CDO` | Display name for outgoing email |
+| `APP_BASE_URL` | request host | Public site origin used to construct verification links |
 
 Example on Linux or macOS:
 
 ```sh
-PORT=8080 FLOODFLOW_DB_PATH=./data/dev.sqlite npm start
+PORT=8080 MONGODB_URI="mongodb+srv://USER:PASSWORD@CLUSTER.mongodb.net/floodflow" npm start
 ```
 
 Then open `http://localhost:8080`.
 
+To import an existing SQLite database into MongoDB:
+
+```sh
+npm run migrate:mongo:dry-run
+npm run migrate:mongo
+npm run migrate:mongo:verify
+```
+
 ## API documentation and tests
 
 - API documentation: [http://localhost:3000/api-docs/](http://localhost:3000/api-docs/)
+- [OpenAPI YAML contract](docs/ITCC14API_MojoGojo_Final.yaml)
+- [Interactive API reference (HTML)](docs/ITCC14API_MojoGojo_Final.html)
+- [API reference (PDF)](docs/ITCC14API_MojoGojo_Final.pdf)
 - Run the automated tests:
 
   ```sh
@@ -144,10 +155,12 @@ The included [render.yaml](render.yaml) defines a free Render web service from t
 `frontend` branch. Connect the repository
 [`20240031676-bit/floodflowClone`](https://github.com/20240031676-bit/floodflowClone)
 to a Render Blueprint. Render installs dependencies with `npm ci` and starts the
-app with `npm start`. Add `ADMIN_PASSWORD` in the service's **Environment**
-settings; Render keeps this value private. Pushes to `frontend` trigger deployments.
+app with `npm start`. In the service **Environment** settings, set secret values
+for `MONGODB_URI` and `ADMIN_PASSWORD` (declared with `sync: false` in the
+blueprint). Pushes to `frontend` trigger deployments.
 
-The free service uses an ephemeral filesystem, so SQLite data can be lost when the service restarts or deploys. Use persistent storage before relying on it for real reports or accounts.
+Application data lives in MongoDB Atlas, so Render's ephemeral disk is not used
+as the primary database.
 
 ## Street data
 

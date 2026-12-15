@@ -1,39 +1,30 @@
-const fs = require("node:fs");
-const path = require("node:path");
-const { DatabaseSync } = require("node:sqlite");
-const defaultStreets = require("./default-streets");
+const { MongoClient, Binary } = require("mongodb");
 
-const databasePath = process.env.FLOODFLOW_DB_PATH || path.join(__dirname, "..", "..", "data", "floodflow.sqlite");
-fs.mkdirSync(path.dirname(path.resolve(databasePath)), { recursive: true });
+const BATCH_SIZE = 500;
 
-const database = new DatabaseSync(databasePath);
-database.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
-database.exec(fs.readFileSync(path.join(__dirname, "schema.sql"), "utf8"));
-for (const [column, definition] of [
-  ["email_verified", "INTEGER NOT NULL DEFAULT 1"],
-  ["email_verification_token", "TEXT"],
-  ["email_verification_expires_at", "TEXT"],
-]) {
-  const columns = database.prepare("PRAGMA table_info(users)").all();
-  if (!columns.some((item) => item.name === column)) database.exec(`ALTER TABLE users ADD COLUMN ${column} ${definition}`);
+let client = null;
+let db = null;
+let connectPromise = null;
+
+function databaseNameFromUri(uri) {
+  try {
+    const parsed = new URL(uri);
+    const name = parsed.pathname.replace(/^\//, "").split("/")[0];
+    return name || "floodflow";
+  } catch {
+    return "floodflow";
+  }
 }
 
-function tableExists(name) {
-  return Boolean(database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+function requireDb() {
+  if (!db) throw new Error("Database not connected. Call connect() before using the database.");
+  return db;
 }
 
-function json(value, fallback = {}) {
-  if (value === null || value === undefined) return fallback;
-  return JSON.stringify(value);
-}
-
-function parseJson(value, fallback) {
-  if (value === null || value === undefined || value === "") return fallback;
-  return JSON.parse(value);
-}
-
-function boolean(value) {
-  return value ? 1 : 0;
+function chunk(items, size) {
+  const out = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
 }
 
 function nullableId(value, validIds) {
@@ -42,103 +33,282 @@ function nullableId(value, validIds) {
   return validIds.has(id) ? id : null;
 }
 
-function saveRows(table, rows, upsert, toParameters) {
-  const ids = new Set(rows.map((row) => Number(row.id)));
-  for (const row of rows) upsert.run(...toParameters(row));
-  return () => {
-    const remove = database.prepare(`DELETE FROM ${table} WHERE id = ?`);
-    for (const row of database.prepare(`SELECT id FROM ${table}`).all()) {
-      if (!ids.has(Number(row.id))) remove.run(row.id);
+function toBinary(data) {
+  if (data == null) return null;
+  const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
+  return new Binary(buffer);
+}
+
+function fromBinary(value) {
+  if (value == null) return Buffer.alloc(0);
+  if (Buffer.isBuffer(value)) return value;
+  if (value instanceof Binary) return Buffer.from(value.buffer);
+  if (value.buffer) return Buffer.from(value.buffer);
+  return Buffer.from(value);
+}
+
+async function ensureIndexes(database) {
+  await database.collection("users").createIndex(
+    { email: 1 },
+    { unique: true, collation: { locale: "en", strength: 2 }, name: "users_email_unique" },
+  );
+  await database.collection("streets").createIndex({ coverage_area_id: 1 }, { name: "streets_coverage_area_idx" });
+  await database.collection("streets").createIndex({ catalog_id: 1 }, { name: "streets_catalog_id_idx" });
+  await database.collection("reports").createIndex({ street_id: 1, observed_at: -1 }, { name: "reports_street_observed_idx" });
+  await database.collection("reports").createIndex({ status: 1, expires_at: 1 }, { name: "reports_status_expires_idx" });
+  await database.collection("notifications").createIndex({ user_id: 1, created_at: -1 }, { name: "notifications_user_created_idx" });
+  await database.collection("notifications").createIndex({ admin_only: 1, created_at: -1 }, { name: "notifications_admin_created_idx" });
+  await database.collection("photos").createIndex({ entity_type: 1, entity_id: 1 }, { name: "photos_entity_idx" });
+  await database.collection("photos").createIndex({ owner_id: 1 }, { name: "photos_owner_idx" });
+  await database.collection("coverage_area_suggestions").createIndex({ status: 1 }, { name: "coverage_area_suggestions_status_idx" });
+  await database.collection("advisories").createIndex({ expires_at: 1 }, { name: "advisories_expiry_idx" });
+  await database.collection("assistance_requests").createIndex({ requester_id: 1 }, { name: "assistance_requests_requester_idx" });
+  await database.collection("assistance_requests").createIndex({ status: 1 }, { name: "assistance_requests_status_idx" });
+}
+
+async function connect(uri = process.env.MONGODB_URI) {
+  if (db) return db;
+  if (connectPromise) return connectPromise;
+
+  connectPromise = (async () => {
+    const mongoUri = String(uri || "").trim();
+    if (!mongoUri) throw new Error("MONGODB_URI is required. Set it in .env or the environment.");
+    if (!/^mongodb(\+srv)?:\/\//i.test(mongoUri)) {
+      throw new Error("MONGODB_URI must start with mongodb:// or mongodb+srv://");
     }
+
+    client = new MongoClient(mongoUri, {
+      serverSelectionTimeoutMS: 15000,
+      connectTimeoutMS: 15000,
+    });
+    await client.connect();
+    db = client.db(databaseNameFromUri(mongoUri));
+    await ensureIndexes(db);
+    return db;
+  })();
+
+  try {
+    return await connectPromise;
+  } catch (error) {
+    connectPromise = null;
+    client = null;
+    db = null;
+    throw error;
+  }
+}
+
+function getDb() {
+  return requireDb();
+}
+
+async function close() {
+  connectPromise = null;
+  db = null;
+  if (client) {
+    await client.close();
+    client = null;
+  }
+}
+
+async function bulkReplace(collectionName, docs) {
+  const database = requireDb();
+  const collection = database.collection(collectionName);
+  const ids = docs.map((doc) => doc._id);
+
+  for (const batch of chunk(docs, BATCH_SIZE)) {
+    if (!batch.length) continue;
+    await collection.bulkWrite(
+      batch.map((doc) => ({
+        replaceOne: {
+          filter: { _id: doc._id },
+          replacement: doc,
+          upsert: true,
+        },
+      })),
+      { ordered: false },
+    );
+  }
+
+  if (ids.length) {
+    await collection.deleteMany({ _id: { $nin: ids } });
+  } else {
+    await collection.deleteMany({});
+  }
+}
+
+async function hasPersistedState() {
+  const row = await requireDb().collection("app_metadata").findOne({ _id: "state_initialized", value: "1" });
+  return Boolean(row);
+}
+
+function mapStreet(doc) {
+  return {
+    id: Number(doc.id ?? doc._id),
+    name: doc.name,
+    coverage_area_id: doc.coverage_area_id ?? null,
+    latitude: doc.latitude ?? null,
+    longitude: doc.longitude ?? null,
+    segment_count: doc.segment_count || 1,
+    highway_types: Array.isArray(doc.highway_types) ? doc.highway_types : [],
+    way_ids: Array.isArray(doc.way_ids) ? doc.way_ids : [],
+    locations: Array.isArray(doc.locations) ? doc.locations : [],
+    connected_street_ids: Array.isArray(doc.connected_street_ids) ? doc.connected_street_ids : [],
+    address: doc.address && typeof doc.address === "object" ? doc.address : {},
+    attributes: doc.attributes && typeof doc.attributes === "object" ? doc.attributes : {},
+    osm_source: doc.osm_source ?? null,
+    catalog_id: doc.catalog_id ?? null,
+    is_active: doc.is_active !== false,
+    created_at: doc.created_at,
+    flood_status: null,
   };
 }
 
-const statements = {
-  coverageAreas: database.prepare(`
-    INSERT INTO coverage_areas(id, name, barangay, city, district, is_coastal_riverfront, description, is_active, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET name=excluded.name, barangay=excluded.barangay, city=excluded.city,
-      district=excluded.district, is_coastal_riverfront=excluded.is_coastal_riverfront,
-      description=excluded.description, is_active=excluded.is_active, created_at=excluded.created_at
-  `),
-  users: database.prepare(`
-    INSERT INTO users(id, name, email, password, role, coverage_area_id, profile_completed, age, sex, sex_other,
-      barangay, city, address, prescribed_medications, profile_description, created_at, email_verified,
-      email_verification_token, email_verification_expires_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET name=excluded.name, email=excluded.email, password=excluded.password,
-      role=excluded.role, coverage_area_id=excluded.coverage_area_id, profile_completed=excluded.profile_completed,
-      age=excluded.age, sex=excluded.sex, sex_other=excluded.sex_other, barangay=excluded.barangay,
-      city=excluded.city, address=excluded.address, prescribed_medications=excluded.prescribed_medications,
-      profile_description=excluded.profile_description, created_at=excluded.created_at,
-      email_verified=excluded.email_verified, email_verification_token=excluded.email_verification_token,
-      email_verification_expires_at=excluded.email_verification_expires_at
-  `),
-  suggestions: database.prepare(`
-    INSERT INTO coverage_area_suggestions(id, name, barangay, city, district, description, status, submitted_by,
-      submitted_at, reviewed_by, reviewed_at, review_note, approved_area_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET name=excluded.name, barangay=excluded.barangay, city=excluded.city,
-      district=excluded.district, description=excluded.description, status=excluded.status,
-      submitted_by=excluded.submitted_by, submitted_at=excluded.submitted_at, reviewed_by=excluded.reviewed_by,
-      reviewed_at=excluded.reviewed_at, review_note=excluded.review_note, approved_area_id=excluded.approved_area_id
-  `),
-  streets: database.prepare(`
-    INSERT INTO streets(id, name, coverage_area_id, latitude, longitude, segment_count, highway_types_json,
-      way_ids_json, address_json, attributes_json, osm_source, catalog_id, is_active, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET name=excluded.name, coverage_area_id=excluded.coverage_area_id,
-      latitude=excluded.latitude, longitude=excluded.longitude, segment_count=excluded.segment_count,
-      highway_types_json=excluded.highway_types_json, way_ids_json=excluded.way_ids_json,
-      address_json=excluded.address_json, attributes_json=excluded.attributes_json,
-      osm_source=excluded.osm_source, catalog_id=excluded.catalog_id, is_active=excluded.is_active,
-      created_at=excluded.created_at
-  `),
-  reports: database.prepare(`
-    INSERT INTO reports(id, street_id, reporter_id, severity, description, location_details, observed_at,
-      expires_at, is_active, status, verified_by, verified_at, verification_reason, resolved_at, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET street_id=excluded.street_id, reporter_id=excluded.reporter_id,
-      severity=excluded.severity, description=excluded.description, location_details=excluded.location_details,
-      observed_at=excluded.observed_at, expires_at=excluded.expires_at, is_active=excluded.is_active,
-      status=excluded.status, verified_by=excluded.verified_by, verified_at=excluded.verified_at,
-      verification_reason=excluded.verification_reason, resolved_at=excluded.resolved_at,
-      created_at=excluded.created_at, updated_at=excluded.updated_at
-  `),
-  advisories: database.prepare(`
-    INSERT INTO advisories(id, title, message, advisory_type, level, coverage_area_id, created_by, starts_at,
-      expires_at, is_active, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET title=excluded.title, message=excluded.message,
-      advisory_type=excluded.advisory_type, level=excluded.level, coverage_area_id=excluded.coverage_area_id,
-      created_by=excluded.created_by, starts_at=excluded.starts_at, expires_at=excluded.expires_at,
-      is_active=excluded.is_active, created_at=excluded.created_at, updated_at=excluded.updated_at
-  `),
-  assistance: database.prepare(`
-    INSERT INTO assistance_requests(id, requester_id, street_id, coverage_area_id, report_id, request_type,
-      description, location_details, contact_number, number_of_people, status, status_note, handled_by,
-      location_sharing_active, location_latitude, location_longitude, location_updated_at, created_at,
-      updated_at, resolved_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET requester_id=excluded.requester_id, street_id=excluded.street_id,
-      coverage_area_id=excluded.coverage_area_id, report_id=excluded.report_id, request_type=excluded.request_type,
-      description=excluded.description, location_details=excluded.location_details,
-      contact_number=excluded.contact_number, number_of_people=excluded.number_of_people, status=excluded.status,
-      status_note=excluded.status_note, handled_by=excluded.handled_by,
-      location_sharing_active=excluded.location_sharing_active, location_latitude=excluded.location_latitude,
-      location_longitude=excluded.location_longitude, location_updated_at=excluded.location_updated_at,
-      created_at=excluded.created_at, updated_at=excluded.updated_at, resolved_at=excluded.resolved_at
-  `),
-  notifications: database.prepare(`
-    INSERT INTO notifications(id, user_id, admin_only, type, title, description, page, entity_id, created_at, read_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET user_id=excluded.user_id, admin_only=excluded.admin_only,
-      type=excluded.type, title=excluded.title, description=excluded.description, page=excluded.page,
-      entity_id=excluded.entity_id, created_at=excluded.created_at, read_at=excluded.read_at
-  `),
-};
+async function loadPersistedState() {
+  if (!(await hasPersistedState())) return null;
+  const database = requireDb();
 
-function writeState(state, includeStreets) {
+  const [
+    areas,
+    users,
+    suggestions,
+    streets,
+    reports,
+    advisories,
+    assistanceRequests,
+    notifications,
+    nextIdRow,
+  ] = await Promise.all([
+    database.collection("coverage_areas").find({}).sort({ _id: 1 }).toArray(),
+    database.collection("users").find({}).sort({ _id: 1 }).toArray(),
+    database.collection("coverage_area_suggestions").find({}).sort({ _id: 1 }).toArray(),
+    database.collection("streets").find({}).sort({ _id: 1 }).toArray(),
+    database.collection("reports").find({}).sort({ _id: 1 }).toArray(),
+    database.collection("advisories").find({}).sort({ _id: 1 }).toArray(),
+    database.collection("assistance_requests").find({}).sort({ _id: 1 }).toArray(),
+    database.collection("notifications").find({}).sort({ _id: 1 }).toArray(),
+    database.collection("app_metadata").findOne({ _id: "next_id" }),
+  ]);
+
+  return {
+    coverageAreas: areas.map((row) => ({
+      id: Number(row.id ?? row._id),
+      name: row.name,
+      barangay: row.barangay,
+      city: row.city,
+      district: row.district,
+      is_coastal_riverfront: Boolean(row.is_coastal_riverfront),
+      description: row.description ?? null,
+      is_active: row.is_active !== false,
+      created_at: row.created_at,
+    })),
+    coverageAreaSuggestions: suggestions.map((row) => ({
+      id: Number(row.id ?? row._id),
+      name: row.name,
+      barangay: row.barangay,
+      city: row.city,
+      district: row.district,
+      description: row.description ?? null,
+      status: row.status,
+      submitted_by: row.submitted_by ?? null,
+      submitted_at: row.submitted_at,
+      reviewed_by: row.reviewed_by ?? null,
+      reviewed_at: row.reviewed_at ?? null,
+      review_note: row.review_note ?? null,
+      approved_area_id: row.approved_area_id ?? null,
+    })),
+    users: users.map((row) => ({
+      id: Number(row.id ?? row._id),
+      name: row.name,
+      email: row.email,
+      password: row.password,
+      role: row.role,
+      coverage_area_id: row.coverage_area_id ?? null,
+      profile_completed: Boolean(row.profile_completed),
+      age: row.age ?? null,
+      sex: row.sex ?? null,
+      sex_other: row.sex_other ?? null,
+      barangay: row.barangay ?? null,
+      city: row.city ?? null,
+      address: row.address ?? null,
+      prescribed_medications: row.prescribed_medications ?? null,
+      profile_description: row.profile_description ?? null,
+      created_at: row.created_at,
+      email_verified: row.email_verified == null ? true : Boolean(row.email_verified),
+      email_verification_token: row.email_verification_token ?? null,
+      email_verification_expires_at: row.email_verification_expires_at ?? null,
+    })),
+    streets: streets.map(mapStreet),
+    reports: reports.map((row) => ({
+      id: Number(row.id ?? row._id),
+      street_id: row.street_id,
+      reporter_id: row.reporter_id ?? null,
+      severity: row.severity,
+      description: row.description ?? null,
+      location_details: row.location_details ?? null,
+      observed_at: row.observed_at,
+      expires_at: row.expires_at,
+      is_active: row.is_active !== false,
+      status: row.status,
+      verified_by: row.verified_by ?? null,
+      verified_at: row.verified_at ?? null,
+      verification_reason: row.verification_reason ?? null,
+      resolved_at: row.resolved_at ?? null,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    })),
+    advisories: advisories.map((row) => ({
+      id: Number(row.id ?? row._id),
+      title: row.title,
+      message: row.message,
+      advisory_type: row.advisory_type,
+      level: row.level,
+      coverage_area_id: row.coverage_area_id ?? null,
+      created_by: row.created_by ?? null,
+      starts_at: row.starts_at,
+      expires_at: row.expires_at,
+      is_active: row.is_active !== false,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    })),
+    assistanceRequests: assistanceRequests.map((row) => ({
+      id: Number(row.id ?? row._id),
+      requester_id: row.requester_id ?? null,
+      street_id: row.street_id,
+      coverage_area_id: row.coverage_area_id ?? null,
+      report_id: row.report_id ?? null,
+      request_type: row.request_type,
+      description: row.description,
+      location_details: row.location_details ?? null,
+      contact_number: row.contact_number,
+      number_of_people: row.number_of_people,
+      status: row.status,
+      status_note: row.status_note ?? null,
+      handled_by: row.handled_by ?? null,
+      location_sharing_active: Boolean(row.location_sharing_active),
+      location_latitude: row.location_latitude ?? null,
+      location_longitude: row.location_longitude ?? null,
+      location_updated_at: row.location_updated_at ?? null,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+      resolved_at: row.resolved_at ?? null,
+    })),
+    notifications: notifications.map((row) => ({
+      id: Number(row.id ?? row._id),
+      user_id: row.user_id ?? null,
+      admin_only: Boolean(row.admin_only),
+      type: row.type,
+      title: row.title,
+      description: row.description,
+      page: row.page ?? null,
+      entity_id: row.entity_id ?? null,
+      created_at: row.created_at,
+      read_at: row.read_at ?? null,
+    })),
+    nextId: Number(nextIdRow?.value || 100),
+  };
+}
+
+async function savePersistedState(state, includeStreets = false) {
   const timestamp = new Date().toISOString();
   const coverageAreas = state.coverageAreas || [];
   const coverageAreaSuggestions = state.coverageAreaSuggestions || [];
@@ -153,209 +323,275 @@ function writeState(state, includeStreets) {
   const streetIds = new Set(streets.map((row) => Number(row.id)));
   const reportIds = new Set(reports.map((row) => Number(row.id)));
 
-  const cleanupAreas = saveRows("coverage_areas", coverageAreas, statements.coverageAreas, (area) => [
-    area.id, area.name, area.barangay, area.city, area.district, boolean(area.is_coastal_riverfront),
-    area.description ?? null, boolean(area.is_active), area.created_at || timestamp,
-  ]);
-  const cleanupUsers = saveRows("users", users, statements.users, (user) => [
-    user.id, user.name, user.email, user.password, user.role, nullableId(user.coverage_area_id, areaIds),
-    boolean(user.profile_completed), user.age ?? null, user.sex ?? null, user.sex_other ?? null,
-    user.barangay ?? null, user.city ?? null, user.address ?? null, user.prescribed_medications ?? null,
-    user.profile_description ?? null, user.created_at || timestamp, user.email_verified === false ? 0 : 1,
-    user.email_verification_token ?? null, user.email_verification_expires_at ?? null,
-  ]);
-
-  if (includeStreets) {
-    const cleanupStreets = saveRows("streets", streets, statements.streets, (street) => [
-      street.id, street.name, nullableId(street.coverage_area_id, areaIds), street.latitude ?? null,
-      street.longitude ?? null, street.segment_count || 1, json(street.highway_types, []),
-      json(street.way_ids, []), json(street.address), json(street.attributes), street.osm_source ?? null,
-      street.catalog_id ?? null, boolean(street.is_active), street.created_at || timestamp,
-    ]);
-    database.exec("DELETE FROM street_locations; DELETE FROM street_connections;");
-    const insertLocation = database.prepare("INSERT INTO street_locations(street_id, position, way_id, latitude, longitude) VALUES (?, ?, ?, ?, ?)");
-    const insertConnection = database.prepare("INSERT OR IGNORE INTO street_connections(street_id, connected_street_id) VALUES (?, ?)");
-    streets.forEach((street) => {
-      (street.locations || []).forEach((location, position) => insertLocation.run(
-        street.id, position, location.way_id, location.latitude, location.longitude,
-      ));
-      (street.connected_street_ids || []).forEach((connectedId) => {
-        const id = Number(connectedId);
-        if (id !== Number(street.id) && streetIds.has(id)) insertConnection.run(street.id, id);
-      });
-    });
-    cleanupStreets();
-  }
-
-  const cleanupSuggestions = saveRows("coverage_area_suggestions", coverageAreaSuggestions, statements.suggestions, (suggestion) => [
-    suggestion.id, suggestion.name, suggestion.barangay, suggestion.city, suggestion.district,
-    suggestion.description ?? null, suggestion.status, nullableId(suggestion.submitted_by, userIds),
-    suggestion.submitted_at || timestamp, nullableId(suggestion.reviewed_by, userIds), suggestion.reviewed_at ?? null,
-    suggestion.review_note ?? null, nullableId(suggestion.approved_area_id, areaIds),
-  ]);
-  const cleanupReports = saveRows("reports", reports, statements.reports, (report) => [
-    report.id, nullableId(report.street_id, streetIds), nullableId(report.reporter_id, userIds),
-    report.severity, report.description ?? null, report.location_details ?? null, report.observed_at,
-    report.expires_at, boolean(report.is_active), report.status, nullableId(report.verified_by, userIds),
-    report.verified_at ?? null, report.verification_reason ?? null, report.resolved_at ?? null,
-    report.created_at || timestamp, report.updated_at || timestamp,
-  ]);
-  const cleanupAdvisories = saveRows("advisories", advisories, statements.advisories, (advisory) => [
-    advisory.id, advisory.title, advisory.message, advisory.advisory_type, advisory.level,
-    nullableId(advisory.coverage_area_id, areaIds), nullableId(advisory.created_by, userIds),
-    advisory.starts_at, advisory.expires_at, boolean(advisory.is_active),
-    advisory.created_at || timestamp, advisory.updated_at || timestamp,
-  ]);
-  const cleanupAssistance = saveRows("assistance_requests", assistanceRequests, statements.assistance, (request) => [
-    request.id, nullableId(request.requester_id, userIds), nullableId(request.street_id, streetIds),
-    nullableId(request.coverage_area_id, areaIds), nullableId(request.report_id, reportIds),
-    request.request_type, request.description, request.location_details ?? null, request.contact_number,
-    request.number_of_people, request.status, request.status_note ?? null, nullableId(request.handled_by, userIds),
-    boolean(request.location_sharing_active), request.location_latitude ?? null, request.location_longitude ?? null,
-    request.location_updated_at ?? null, request.created_at || timestamp, request.updated_at || timestamp, request.resolved_at ?? null,
-  ]);
-  const cleanupNotifications = saveRows("notifications", notifications, statements.notifications, (notification) => [
-    notification.id, nullableId(notification.user_id, userIds), boolean(notification.admin_only),
-    notification.type, notification.title, notification.description, notification.page ?? null,
-    notification.entity_id ?? null, notification.created_at || timestamp, notification.read_at ?? null,
-  ]);
-
-  cleanupNotifications();
-  cleanupAssistance();
-  cleanupReports();
-  cleanupAdvisories();
-  cleanupSuggestions();
-  cleanupUsers();
-  cleanupAreas();
-  database.prepare("INSERT INTO app_metadata(key, value) VALUES ('next_id', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-    .run(String(state.nextId ?? 100));
-  database.prepare("INSERT INTO app_metadata(key, value) VALUES ('state_initialized', '1') ON CONFLICT(key) DO UPDATE SET value='1'").run();
-}
-
-function migrateLegacyState() {
-  if (!tableExists("app_state") || database.prepare("SELECT 1 FROM app_metadata WHERE key = 'state_initialized'").get()) return;
-  const row = database.prepare("SELECT state_json FROM app_state WHERE id = 1").get();
-  if (!row) return;
-
-  const state = JSON.parse(row.state_json);
-  if (tableExists("street_state")) {
-    const streetRow = database.prepare("SELECT streets_json FROM street_state WHERE id = 1").get();
-    if (streetRow) state.streets = JSON.parse(streetRow.streets_json);
-  }
-  const completeState = {
-    coverageAreas: state.coverageAreas || [],
-    coverageAreaSuggestions: state.coverageAreaSuggestions || [],
-    users: state.users || [],
-    streets: state.streets?.length
-      ? state.streets
-      : defaultStreets(require(path.join(__dirname, "..", "..", "data", "cdo-streets.json"))),
-    reports: state.reports || [],
-    advisories: state.advisories || [],
-    assistanceRequests: state.assistanceRequests || [],
-    notifications: state.notifications || [],
-    nextId: state.nextId ?? 100,
-  };
-  database.exec("BEGIN IMMEDIATE");
   try {
-    writeState(completeState, true);
-    database.exec("DROP TABLE app_state");
-    if (tableExists("street_state")) database.exec("DROP TABLE street_state");
-    database.exec("COMMIT");
+    await bulkReplace(
+      "coverage_areas",
+      coverageAreas.map((area) => ({
+        _id: Number(area.id),
+        id: Number(area.id),
+        name: area.name,
+        barangay: area.barangay,
+        city: area.city,
+        district: area.district,
+        is_coastal_riverfront: Boolean(area.is_coastal_riverfront),
+        description: area.description ?? null,
+        is_active: area.is_active !== false,
+        created_at: area.created_at || timestamp,
+      })),
+    );
+
+    await bulkReplace(
+      "users",
+      users.map((user) => ({
+        _id: Number(user.id),
+        id: Number(user.id),
+        name: user.name,
+        email: user.email,
+        password: user.password,
+        role: user.role,
+        coverage_area_id: nullableId(user.coverage_area_id, areaIds),
+        profile_completed: Boolean(user.profile_completed),
+        age: user.age ?? null,
+        sex: user.sex ?? null,
+        sex_other: user.sex_other ?? null,
+        barangay: user.barangay ?? null,
+        city: user.city ?? null,
+        address: user.address ?? null,
+        prescribed_medications: user.prescribed_medications ?? null,
+        profile_description: user.profile_description ?? null,
+        created_at: user.created_at || timestamp,
+        email_verified: user.email_verified !== false,
+        email_verification_token: user.email_verification_token ?? null,
+        email_verification_expires_at: user.email_verification_expires_at ?? null,
+      })),
+    );
+
+    if (includeStreets) {
+      await bulkReplace(
+        "streets",
+        streets.map((street) => {
+          const id = Number(street.id);
+          return {
+            _id: id,
+            id,
+            name: street.name,
+            coverage_area_id: nullableId(street.coverage_area_id, areaIds),
+            latitude: street.latitude ?? null,
+            longitude: street.longitude ?? null,
+            segment_count: street.segment_count || 1,
+            highway_types: street.highway_types || [],
+            way_ids: street.way_ids || [],
+            locations: street.locations || [],
+            connected_street_ids: (street.connected_street_ids || [])
+              .map(Number)
+              .filter((connectedId) => connectedId !== id && streetIds.has(connectedId)),
+            address: street.address || {},
+            attributes: street.attributes || {},
+            osm_source: street.osm_source ?? null,
+            catalog_id: street.catalog_id ?? null,
+            is_active: street.is_active !== false,
+            created_at: street.created_at || timestamp,
+          };
+        }),
+      );
+    }
+
+    await bulkReplace(
+      "coverage_area_suggestions",
+      coverageAreaSuggestions.map((suggestion) => ({
+        _id: Number(suggestion.id),
+        id: Number(suggestion.id),
+        name: suggestion.name,
+        barangay: suggestion.barangay,
+        city: suggestion.city,
+        district: suggestion.district,
+        description: suggestion.description ?? null,
+        status: suggestion.status,
+        submitted_by: nullableId(suggestion.submitted_by, userIds),
+        submitted_at: suggestion.submitted_at || timestamp,
+        reviewed_by: nullableId(suggestion.reviewed_by, userIds),
+        reviewed_at: suggestion.reviewed_at ?? null,
+        review_note: suggestion.review_note ?? null,
+        approved_area_id: nullableId(suggestion.approved_area_id, areaIds),
+      })),
+    );
+
+    await bulkReplace(
+      "reports",
+      reports.map((report) => ({
+        _id: Number(report.id),
+        id: Number(report.id),
+        street_id: nullableId(report.street_id, streetIds),
+        reporter_id: nullableId(report.reporter_id, userIds),
+        severity: report.severity,
+        description: report.description ?? null,
+        location_details: report.location_details ?? null,
+        observed_at: report.observed_at,
+        expires_at: report.expires_at,
+        is_active: report.is_active !== false,
+        status: report.status,
+        verified_by: nullableId(report.verified_by, userIds),
+        verified_at: report.verified_at ?? null,
+        verification_reason: report.verification_reason ?? null,
+        resolved_at: report.resolved_at ?? null,
+        created_at: report.created_at || timestamp,
+        updated_at: report.updated_at || timestamp,
+      })),
+    );
+
+    await bulkReplace(
+      "advisories",
+      advisories.map((advisory) => ({
+        _id: Number(advisory.id),
+        id: Number(advisory.id),
+        title: advisory.title,
+        message: advisory.message,
+        advisory_type: advisory.advisory_type,
+        level: advisory.level,
+        coverage_area_id: nullableId(advisory.coverage_area_id, areaIds),
+        created_by: nullableId(advisory.created_by, userIds),
+        starts_at: advisory.starts_at,
+        expires_at: advisory.expires_at,
+        is_active: advisory.is_active !== false,
+        created_at: advisory.created_at || timestamp,
+        updated_at: advisory.updated_at || timestamp,
+      })),
+    );
+
+    await bulkReplace(
+      "assistance_requests",
+      assistanceRequests.map((request) => ({
+        _id: Number(request.id),
+        id: Number(request.id),
+        requester_id: nullableId(request.requester_id, userIds),
+        street_id: nullableId(request.street_id, streetIds),
+        coverage_area_id: nullableId(request.coverage_area_id, areaIds),
+        report_id: nullableId(request.report_id, reportIds),
+        request_type: request.request_type,
+        description: request.description,
+        location_details: request.location_details ?? null,
+        contact_number: request.contact_number,
+        number_of_people: request.number_of_people,
+        status: request.status,
+        status_note: request.status_note ?? null,
+        handled_by: nullableId(request.handled_by, userIds),
+        location_sharing_active: Boolean(request.location_sharing_active),
+        location_latitude: request.location_latitude ?? null,
+        location_longitude: request.location_longitude ?? null,
+        location_updated_at: request.location_updated_at ?? null,
+        created_at: request.created_at || timestamp,
+        updated_at: request.updated_at || timestamp,
+        resolved_at: request.resolved_at ?? null,
+      })),
+    );
+
+    await bulkReplace(
+      "notifications",
+      notifications.map((notification) => ({
+        _id: Number(notification.id),
+        id: Number(notification.id),
+        user_id: nullableId(notification.user_id, userIds),
+        admin_only: Boolean(notification.admin_only),
+        type: notification.type,
+        title: notification.title,
+        description: notification.description,
+        page: notification.page ?? null,
+        entity_id: notification.entity_id ?? null,
+        created_at: notification.created_at || timestamp,
+        read_at: notification.read_at ?? null,
+      })),
+    );
+
+    const metadata = requireDb().collection("app_metadata");
+    await metadata.updateOne(
+      { _id: "next_id" },
+      { $set: { value: String(state.nextId ?? 100) } },
+      { upsert: true },
+    );
+    await metadata.updateOne(
+      { _id: "state_initialized" },
+      { $set: { value: "1" } },
+      { upsert: true },
+    );
   } catch (error) {
-    database.exec("ROLLBACK");
+    console.error("Could not save application state to MongoDB:", error.message);
     throw error;
   }
 }
 
-migrateLegacyState();
-
-function hasPersistedState() {
-  return Boolean(database.prepare("SELECT 1 FROM app_metadata WHERE key = 'state_initialized' AND value = '1'").get());
+async function nextPhotoId() {
+  const metadata = requireDb().collection("app_metadata");
+  const current = await metadata.findOne({ _id: "photo_id" });
+  const next = Number(current?.value || 0) + 1;
+  await metadata.updateOne({ _id: "photo_id" }, { $set: { value: String(next) } }, { upsert: true });
+  return next;
 }
 
-function loadPersistedState() {
-  if (!hasPersistedState()) return null;
-  const areas = database.prepare("SELECT * FROM coverage_areas ORDER BY id").all().map((row) => ({
-    id: row.id, name: row.name, barangay: row.barangay, city: row.city, district: row.district,
-    is_coastal_riverfront: Boolean(row.is_coastal_riverfront), description: row.description,
-    is_active: Boolean(row.is_active), created_at: row.created_at,
-  }));
-  const users = database.prepare("SELECT * FROM users ORDER BY id").all().map((row) => ({
-    id: row.id, name: row.name, email: row.email, password: row.password, role: row.role,
-    coverage_area_id: row.coverage_area_id, profile_completed: Boolean(row.profile_completed),
-    age: row.age, sex: row.sex, sex_other: row.sex_other, barangay: row.barangay, city: row.city,
-    address: row.address, prescribed_medications: row.prescribed_medications,
-    profile_description: row.profile_description, created_at: row.created_at,
-    email_verified: row.email_verified == null ? true : Boolean(row.email_verified),
-    email_verification_token: row.email_verification_token ?? null,
-    email_verification_expires_at: row.email_verification_expires_at ?? null,
-  }));
-  const suggestions = database.prepare("SELECT * FROM coverage_area_suggestions ORDER BY id").all().map((row) => ({
-    id: row.id, name: row.name, barangay: row.barangay, city: row.city, district: row.district,
-    description: row.description, status: row.status, submitted_by: row.submitted_by,
-    submitted_at: row.submitted_at, reviewed_by: row.reviewed_by, reviewed_at: row.reviewed_at,
-    review_note: row.review_note, approved_area_id: row.approved_area_id,
-  }));
-  const locationsByStreet = new Map();
-  for (const row of database.prepare("SELECT street_id, way_id, latitude, longitude FROM street_locations ORDER BY street_id, position").all()) {
-    if (!locationsByStreet.has(row.street_id)) locationsByStreet.set(row.street_id, []);
-    locationsByStreet.get(row.street_id).push({ way_id: row.way_id, latitude: row.latitude, longitude: row.longitude });
-  }
-  const connectionsByStreet = new Map();
-  for (const row of database.prepare("SELECT street_id, connected_street_id FROM street_connections ORDER BY street_id, connected_street_id").all()) {
-    if (!connectionsByStreet.has(row.street_id)) connectionsByStreet.set(row.street_id, []);
-    connectionsByStreet.get(row.street_id).push(row.connected_street_id);
-  }
-  const streets = database.prepare("SELECT * FROM streets ORDER BY id").all().map((row) => ({
-    id: row.id, name: row.name, coverage_area_id: row.coverage_area_id, latitude: row.latitude,
-    longitude: row.longitude, segment_count: row.segment_count,
-    highway_types: parseJson(row.highway_types_json, []), way_ids: parseJson(row.way_ids_json, []),
-    locations: locationsByStreet.get(row.id) || [], connected_street_ids: connectionsByStreet.get(row.id) || [],
-    address: parseJson(row.address_json, {}), attributes: parseJson(row.attributes_json, {}),
-    osm_source: row.osm_source, catalog_id: row.catalog_id, is_active: Boolean(row.is_active),
-    created_at: row.created_at, flood_status: null,
-  }));
-  const reports = database.prepare("SELECT * FROM reports ORDER BY id").all().map((row) => ({
-    id: row.id, street_id: row.street_id, reporter_id: row.reporter_id, severity: row.severity,
-    description: row.description, location_details: row.location_details, observed_at: row.observed_at,
-    expires_at: row.expires_at, is_active: Boolean(row.is_active), status: row.status,
-    verified_by: row.verified_by, verified_at: row.verified_at, verification_reason: row.verification_reason,
-    resolved_at: row.resolved_at, created_at: row.created_at, updated_at: row.updated_at,
-  }));
-  const advisories = database.prepare("SELECT * FROM advisories ORDER BY id").all().map((row) => ({
-    id: row.id, title: row.title, message: row.message, advisory_type: row.advisory_type, level: row.level,
-    coverage_area_id: row.coverage_area_id, created_by: row.created_by, starts_at: row.starts_at,
-    expires_at: row.expires_at, is_active: Boolean(row.is_active), created_at: row.created_at,
-    updated_at: row.updated_at,
-  }));
-  const assistanceRequests = database.prepare("SELECT * FROM assistance_requests ORDER BY id").all().map((row) => ({
-    id: row.id, requester_id: row.requester_id, street_id: row.street_id,
-    coverage_area_id: row.coverage_area_id, report_id: row.report_id, request_type: row.request_type,
-    description: row.description, location_details: row.location_details, contact_number: row.contact_number,
-    number_of_people: row.number_of_people, status: row.status, status_note: row.status_note,
-    handled_by: row.handled_by, location_sharing_active: Boolean(row.location_sharing_active),
-    location_latitude: row.location_latitude, location_longitude: row.location_longitude,
-    location_updated_at: row.location_updated_at, created_at: row.created_at,
-    updated_at: row.updated_at, resolved_at: row.resolved_at,
-  }));
-  const notifications = database.prepare("SELECT * FROM notifications ORDER BY id").all().map((row) => ({
-    id: row.id, user_id: row.user_id, admin_only: Boolean(row.admin_only), type: row.type, title: row.title,
-    description: row.description, page: row.page, entity_id: row.entity_id, created_at: row.created_at,
-    read_at: row.read_at,
-  }));
-  const nextId = Number(database.prepare("SELECT value FROM app_metadata WHERE key = 'next_id'").get()?.value || 100);
-  return { coverageAreas: areas, coverageAreaSuggestions: suggestions, users, streets, reports, advisories, assistanceRequests, notifications, nextId };
+async function savePhoto(entityType, entityId, ownerId, image) {
+  const id = await nextPhotoId();
+  const createdAt = new Date().toISOString();
+  await requireDb().collection("photos").insertOne({
+    _id: id,
+    id,
+    entity_type: entityType,
+    entity_id: Number(entityId),
+    owner_id: ownerId == null ? null : Number(ownerId),
+    filename: image.filename,
+    mime_type: image.mimeType,
+    data: toBinary(image.data),
+    created_at: createdAt,
+  });
+  return id;
 }
 
-function savePersistedState(state, includeStreets = false) {
-  database.exec("BEGIN IMMEDIATE");
-  try {
-    writeState(state, includeStreets);
-    database.exec("COMMIT");
-  } catch (error) {
-    database.exec("ROLLBACK");
-    throw error;
-  }
+async function listPhotos(entityType, entityId) {
+  const photos = await requireDb()
+    .collection("photos")
+    .find({ entity_type: entityType, entity_id: Number(entityId) })
+    .sort({ _id: 1 })
+    .toArray();
+  return photos.map((photo) => ({
+    id: Number(photo.id ?? photo._id),
+    filename: photo.filename,
+    mime_type: photo.mime_type,
+    data: fromBinary(photo.data),
+    created_at: photo.created_at,
+  }));
 }
 
-module.exports = { database, hasPersistedState, loadPersistedState, savePersistedState };
+async function countPhotos(entityType, entityId) {
+  return requireDb().collection("photos").countDocuments({
+    entity_type: entityType,
+    entity_id: Number(entityId),
+  });
+}
+
+async function deletePhoto(entityType, entityId, photoId) {
+  const result = await requireDb().collection("photos").deleteOne({
+    _id: Number(photoId),
+    entity_type: entityType,
+    entity_id: Number(entityId),
+  });
+  return result.deletedCount || 0;
+}
+
+async function deletePhotosForEntity(entityType, entityId) {
+  await requireDb().collection("photos").deleteMany({
+    entity_type: entityType,
+    entity_id: Number(entityId),
+  });
+}
+
+module.exports = {
+  connect,
+  close,
+  getDb,
+  hasPersistedState,
+  loadPersistedState,
+  savePersistedState,
+  savePhoto,
+  listPhotos,
+  countPhotos,
+  deletePhoto,
+  deletePhotosForEntity,
+};

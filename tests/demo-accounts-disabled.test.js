@@ -1,45 +1,38 @@
+"use strict";
+
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
-const { DatabaseSync } = require("node:sqlite");
 const test = require("node:test");
+const {
+  createMemoryMongo,
+  stopMemoryMongo,
+  seedPersistedState,
+  loadApp,
+  minimalSeedState,
+  resetModules,
+} = require("./helpers/mongo");
 
-test("disabled demo accounts are removed from normalized storage and cannot sign in", async (t) => {
-  const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "floodflow-"));
-  const databasePath = path.join(temporaryDirectory, "test.sqlite");
-  const seededState = {
-    coverageAreas: [],
-    coverageAreaSuggestions: [],
-    users: [
-      { id: 1, name: "FloodFlow Admin", email: "admin@floodflow.local", password: "admin1234", role: "admin" },
-      { id: 2, name: "Demo Commuter", email: "commuter@floodflow.local", password: "commuter1234", role: "civilian" },
-    ],
-    streets: [],
-    reports: [],
-    advisories: [],
-    assistanceRequests: [],
-    notifications: [],
-    nextId: 100,
+test("disabled demo accounts are removed from MongoDB storage and cannot sign in", async (t) => {
+  const previousEnvironment = {
+    MONGODB_URI: process.env.MONGODB_URI,
+    DISABLE_DEMO_ACCOUNTS: process.env.DISABLE_DEMO_ACCOUNTS,
+    ADMIN_EMAIL: process.env.ADMIN_EMAIL,
+    ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
   };
-  const seedDatabase = new DatabaseSync(databasePath);
-  seedDatabase.exec("CREATE TABLE app_state (id INTEGER PRIMARY KEY CHECK (id = 1), state_json TEXT NOT NULL)");
-  seedDatabase.prepare("INSERT INTO app_state (id, state_json) VALUES (1, ?)").run(JSON.stringify(seededState));
-  seedDatabase.close();
-
-  process.env.FLOODFLOW_DB_PATH = databasePath;
+  delete process.env.ADMIN_EMAIL;
+  delete process.env.ADMIN_PASSWORD;
   process.env.DISABLE_DEMO_ACCOUNTS = "true";
-  const app = require("../server");
+
+  const { memoryServer } = await createMemoryMongo("demo_disabled");
+  await seedPersistedState(minimalSeedState());
+  const app = await loadApp();
   const server = app.listen(0);
   t.after(async () => {
     await new Promise((resolve) => server.close(resolve));
-    const databaseModule = require("../src/database");
-    if (databaseModule.database.isOpen) databaseModule.database.close();
-    delete require.cache[require.resolve("../server")];
-    delete require.cache[require.resolve("../src/database")];
-    delete process.env.FLOODFLOW_DB_PATH;
-    delete process.env.DISABLE_DEMO_ACCOUNTS;
-    fs.rmSync(temporaryDirectory, { recursive: true, force: true });
+    await stopMemoryMongo(memoryServer);
+    for (const [key, value] of Object.entries(previousEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
   await new Promise((resolve) => server.once("listening", resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -56,9 +49,12 @@ test("disabled demo accounts are removed from normalized storage and cannot sign
     assert.equal(response.status, 401);
   }
 
-  const persistedDatabase = new DatabaseSync(databasePath);
-  const savedUsers = persistedDatabase.prepare("SELECT email FROM users ORDER BY id").all();
-  assert.equal(persistedDatabase.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'app_state'").get(), undefined);
-  persistedDatabase.close();
+  await resetModules();
+  const database = require("../src/database");
+  await database.connect();
+  const savedUsers = await database.getDb().collection("users").find({}).sort({ _id: 1 }).project({ email: 1, _id: 0 }).toArray();
+  const state = await database.getDb().collection("app_metadata").findOne({ _id: "state_initialized" });
+  await database.close();
   assert.deepEqual(savedUsers, []);
+  assert.equal(state?.value, "1");
 });

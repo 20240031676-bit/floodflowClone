@@ -1,29 +1,44 @@
+"use strict";
+
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const os = require("node:os");
-const path = require("node:path");
 const test = require("node:test");
+const {
+  createMemoryMongo,
+  stopMemoryMongo,
+  seedPersistedState,
+  loadApp,
+  minimalSeedState,
+} = require("./helpers/mongo");
 
 test("password reset rejects the old password and accepts the new password", async (t) => {
-  const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "floodflow-"));
-  const databasePath = path.join(temporaryDirectory, "test.sqlite");
-  process.env.FLOODFLOW_DB_PATH = databasePath;
+  const previousEnvironment = {
+    MONGODB_URI: process.env.MONGODB_URI,
+    BREVO_API_KEY: process.env.BREVO_API_KEY,
+    BREVO_SENDER_EMAIL: process.env.BREVO_SENDER_EMAIL,
+    DISABLE_PASSWORD_RECOVERY: process.env.DISABLE_PASSWORD_RECOVERY,
+    ADMIN_EMAIL: process.env.ADMIN_EMAIL,
+    ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
+  };
+  delete process.env.DISABLE_PASSWORD_RECOVERY;
+  delete process.env.ADMIN_EMAIL;
+  delete process.env.ADMIN_PASSWORD;
   process.env.PORT = "0";
 
-  const app = require("../server");
+  const { memoryServer } = await createMemoryMongo("password_reset");
+  await seedPersistedState(minimalSeedState());
+  const app = await loadApp();
   const server = app.listen(0);
   t.after(async () => {
     await new Promise((resolve) => server.close(resolve));
-    const databaseModule = require("../src/database");
-    if (databaseModule.database.isOpen) databaseModule.database.close();
-    delete require.cache[require.resolve("../server")];
-    delete require.cache[require.resolve("../src/database")];
-    delete process.env.FLOODFLOW_DB_PATH;
-    delete process.env.PORT;
-    fs.rmSync(temporaryDirectory, { recursive: true, force: true });
+    await stopMemoryMongo(memoryServer);
+    for (const [key, value] of Object.entries(previousEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   });
   await new Promise((resolve) => server.once("listening", resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  process.env.APP_BASE_URL = baseUrl;
 
   const login = async (password) => fetch(`${baseUrl}/api/auth/login`, {
     method: "POST",
@@ -43,7 +58,7 @@ test("password reset rejects the old password and accepts the new password", asy
     },
     body: JSON.stringify({
       current_password: "commuter1234",
-      new_password: "commuter5678",
+      new_password: "commuter#5678",
     }),
   });
   assert.equal(reset.status, 200);
@@ -51,7 +66,7 @@ test("password reset rejects the old password and accepts the new password", asy
   const oldPasswordLogin = await login("commuter1234");
   assert.equal(oldPasswordLogin.status, 401);
 
-  const newPasswordLogin = await login("commuter5678");
+  const newPasswordLogin = await login("commuter#5678");
   assert.equal(newPasswordLogin.status, 200);
 
   const revokedSession = await fetch(`${baseUrl}/api/users/me`, {
@@ -64,6 +79,7 @@ test("password reset rejects the old password and accepts the new password", asy
   const originalFetch = global.fetch;
   let emailedPassword = "";
   let verificationEmailCount = 0;
+  let verificationLink = "";
   global.fetch = async (url, options = {}) => {
     if (String(url).includes("api.brevo.com")) {
       const email = JSON.parse(options.body);
@@ -71,6 +87,7 @@ test("password reset rejects the old password and accepts the new password", asy
         emailedPassword = email.textContent.match(/Temporary password: (\S+)/)[1];
       } else if (email.subject.includes("Verify your FloodFlow email")) {
         verificationEmailCount += 1;
+        verificationLink = email.textContent.match(/Open this link:\n([^\n]+)/)[1];
       }
       await new Promise((resolve) => setTimeout(resolve, 10));
       return new Response(JSON.stringify({ messageId: "test" }), { status: 201, headers: { "Content-Type": "application/json" } });
@@ -87,7 +104,7 @@ test("password reset rejects the old password and accepts the new password", asy
   assert.equal(forgotReset.status, 200);
   const knownEmailReset = await forgotReset.json();
   assert.match(emailedPassword, /^(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/);
-  assert.equal((await login("commuter5678")).status, 401);
+  assert.equal((await login("commuter#5678")).status, 401);
   assert.equal((await login(emailedPassword)).status, 200);
 
   const registerRequest = () => fetch(`${baseUrl}/api/auth/register`, {
@@ -139,4 +156,27 @@ test("password reset rejects the old password and accepts the new password", asy
   await resetUnknownEmail();
   await resetUnknownEmail();
   assert.equal((await resetUnknownEmail()).status, 429);
+
+  const verifiedRegistration = await fetch(`${baseUrl}/api/auth/register`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Verified User", email: "verified-user@example.test", password: "Testpass1!" }),
+  });
+  assert.equal(verifiedRegistration.status, 201);
+  const verificationRequiredLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "verified-user@example.test", password: "Testpass1!" }),
+  });
+  assert.equal(verificationRequiredLogin.status, 403);
+
+  const verificationPage = await fetch(verificationLink);
+  assert.equal(verificationPage.status, 200);
+  assert.match(await verificationPage.text(), /Your email is verified/);
+  const verifiedLogin = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: "verified-user@example.test", password: "Testpass1!" }),
+  });
+  assert.equal(verifiedLogin.status, 200);
 });

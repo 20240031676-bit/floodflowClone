@@ -10,6 +10,8 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 22.13.0
+      - key: MONGODB_URI
+        sync: false
       - key: DISABLE_DEMO_ACCOUNTS
         value: "true"
       - key: DISABLE_PASSWORD_RECOVERY
@@ -26,7 +28,3 @@ services:
         value: FloodFlow CDO
       - key: APP_BASE_URL
         value: https://floodflow-cdo.onrender.com
-      - key: MONGODB_URI
-        sync: false
-      - key: MONGODB_DATABASE
-        value: floodflow
