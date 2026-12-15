@@ -653,28 +653,63 @@ app.post("/api/auth/resend-verification", async (req, res) => {
   }
   res.json({ message: genericMessage });
 });
-app.get("/verify-email", (req, res) => {
-  const hash = verificationTokenHash(req.query.token || "");
-  const user = users.find((item) => {
+function findUserByVerificationToken(token) {
+  const hash = verificationTokenHash(token);
+  return users.find((item) => {
     const stored = item.email_verification_token;
     if (typeof stored !== "string" || stored.length !== hash.length) return false;
     return crypto.timingSafeEqual(Buffer.from(stored), Buffer.from(hash));
   });
+}
+function verificationPage(title, message, token) {
+  const confirmation = token
+    ? `<form method="post" action="/verify-email"><input type="hidden" name="token" value="${escapeEmailHtml(token)}"><button type="submit">Confirm email</button></form>`
+    : "";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeEmailHtml(title)}</title></head><body style="margin:0;min-height:100vh;display:grid;place-items:center;font-family:Segoe UI,sans-serif;background:#e7f3f4;color:#173e55"><main style="max-width:420px;padding:32px;border-radius:24px;background:white"><h1 style="margin:0 0 12px">${escapeEmailHtml(title)}</h1><p style="line-height:1.6">${escapeEmailHtml(message)}</p>${confirmation}<p><a href="/">Return to FloodFlow</a></p></main></body></html>`;
+}
+app.get("/verify-email", (req, res) => {
+  const token = typeof req.query.token === "string" ? req.query.token : "";
+  const user = findUserByVerificationToken(token);
   let title = "Verification link not valid";
   let message = "This verification link is invalid or has already been used.";
   if (user && user.email_verification_expires_at && new Date(user.email_verification_expires_at) < new Date()) {
     title = "Verification link expired";
     message = "This link has expired. Go back to FloodFlow and resend the verification email.";
   } else if (user) {
+    title = "Confirm your email";
+    message = "Click the button below to verify your email address and activate your account.";
+    return res.type("html").send(verificationPage(title, message, token));
+  }
+  res.type("html").send(verificationPage(title, message));
+});
+app.post("/verify-email", express.urlencoded({ extended: false, limit: "1kb" }), async (req, res) => {
+  const user = findUserByVerificationToken(req.body.token);
+  let title = "Verification link not valid";
+  let message = "This verification link is invalid or has already been used. Request a new verification email and try again.";
+  if (user && user.email_verification_expires_at && new Date(user.email_verification_expires_at) < new Date()) {
+    title = "Verification link expired";
+    message = "This link has expired. Go back to FloodFlow and resend the verification email.";
+  } else if (user) {
+    const previousToken = user.email_verification_token;
+    const previousExpiry = user.email_verification_expires_at;
     user.email_verified = true;
     user.email_verification_token = null;
     user.email_verification_expires_at = null;
     addNotification({ userId: user.id, type: "account_created", title: "Email verified", description: "Your email is verified. Sign in to complete your profile.", page: "profile", entityId: user.id });
-    saveAppState(false);
+    try {
+      await saveAppState(false);
+    } catch (error) {
+      user.email_verified = false;
+      user.email_verification_token = previousToken;
+      user.email_verification_expires_at = previousExpiry;
+      console.error("Could not save email verification to the database:", error.message);
+      res.status(503);
+      return res.type("html").send(verificationPage("Verification temporarily unavailable", "We could not save your verification. Please try the link again in a moment."));
+    }
     title = "Email verified";
     message = "Your email is verified. You can sign in now.";
   }
-  res.type("html").send(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title></head><body style="margin:0;min-height:100vh;display:grid;place-items:center;font-family:Segoe UI,sans-serif;background:#e7f3f4;color:#173e55"><main style="max-width:420px;padding:32px;border-radius:24px;background:white"><h1 style="margin:0 0 12px">${title}</h1><p style="line-height:1.6">${message}</p><p><a href="/">Return to FloodFlow</a></p></main></body></html>`);
+  res.type("html").send(verificationPage(title, message));
 });
 
 // User profile and notification routes
