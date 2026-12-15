@@ -20,17 +20,7 @@ function loadEnvFile() {
   }
 }
 loadEnvFile();
-const {
-  connect: connectDatabase,
-  hasPersistedState,
-  loadPersistedState,
-  savePersistedState,
-  savePhoto: persistPhoto,
-  listPhotos: loadPhotos,
-  countPhotos,
-  deletePhoto: removePhoto,
-  deletePhotosForEntity,
-} = require("./src/database");
+const { database, hasPersistedState, loadPersistedState, savePersistedState } = require("./src/database");
 const defaultStreets = require("./src/database/default-streets");
 
 // Server, database, and static asset setup
@@ -244,104 +234,101 @@ let assistanceRequests = [
 ];
 let notifications = [];
 
-const configuredAdminEmail = String(process.env.ADMIN_EMAIL || "").trim();
-const configuredAdminPassword = process.env.ADMIN_PASSWORD || "";
-let seedStreetsInDatabase = false;
-
+const hadPersistedState = hasPersistedState();
+const persistedState = loadPersistedState();
+let seedStreetsInDatabase = !hadPersistedState || !persistedState?.streets.length;
+if (persistedState) {
+  coverageAreas = persistedState.coverageAreas;
+  coverageAreaSuggestions = persistedState.coverageAreaSuggestions;
+  users = persistedState.users;
+  if (persistedState.streets.length) streets = persistedState.streets;
+  reports = persistedState.reports;
+  advisories = persistedState.advisories;
+  assistanceRequests = persistedState.assistanceRequests;
+  notifications = persistedState.notifications;
+  nextId = persistedState.nextId;
+}
+users.forEach((user) => {
+  if (user.role === "commuter") user.role = "civilian";
+  if (user.profile_completed === undefined) user.profile_completed = false;
+  if (user.email_verified === undefined) user.email_verified = true;
+});
+let startupStateChanged = false;
+users.forEach((user) => {
+  if (typeof user.password === "string" && !isHashedPassword(user.password)) {
+    user.password = hashPassword(user.password);
+    startupStateChanged = true;
+  }
+});
+const removedDemoAccountIds = [];
+if (process.env.DISABLE_DEMO_ACCOUNTS === "true") {
+  const demoAccountEmails = new Set(["admin@floodflow.local", "commuter@floodflow.local"]);
+  const demoAccounts = users.filter((user) => demoAccountEmails.has(user.email.toLocaleLowerCase("en")));
+  removedDemoAccountIds.push(...demoAccounts.map((user) => user.id));
+  users = users.filter((user) => !demoAccountEmails.has(user.email.toLocaleLowerCase("en")));
+}
+if (removedDemoAccountIds.length) startupStateChanged = true;
+{
+  const highestId = Math.max(0, ...[coverageAreas, coverageAreaSuggestions, users, reports, advisories, assistanceRequests, notifications]
+    .flat().map((item) => Number(item.id)).filter((id) => Number.isFinite(id) && id < 100000000));
+  if (nextId <= highestId) {
+    nextId = highestId + 1;
+    startupStateChanged = true;
+  }
+}
 function saveAppState(saveStreets = false) {
-  return savePersistedState({
+  savePersistedState({
     coverageAreas, coverageAreaSuggestions, users, streets, reports, advisories, assistanceRequests, notifications, nextId,
   }, saveStreets);
 }
 
-async function initializePersistence() {
-  await connectDatabase();
-  const hadPersistedState = await hasPersistedState();
-  const persistedState = await loadPersistedState();
-  seedStreetsInDatabase = !hadPersistedState || !persistedState?.streets.length;
-  if (persistedState) {
-    coverageAreas = persistedState.coverageAreas;
-    coverageAreaSuggestions = persistedState.coverageAreaSuggestions;
-    users = persistedState.users;
-    if (persistedState.streets.length) streets = persistedState.streets;
-    reports = persistedState.reports;
-    advisories = persistedState.advisories;
-    assistanceRequests = persistedState.assistanceRequests;
-    notifications = persistedState.notifications;
-    nextId = persistedState.nextId;
+const configuredAdminEmail = String(process.env.ADMIN_EMAIL || "").trim();
+const configuredAdminPassword = process.env.ADMIN_PASSWORD || "";
+if (configuredAdminEmail && configuredAdminPassword) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configuredAdminEmail)) throw new Error("ADMIN_EMAIL must be a valid email address.");
+  if (configuredAdminPassword.length < 16 || configuredAdminPassword.length > 72) throw new Error("ADMIN_PASSWORD must contain 16 to 72 characters.");
+  const existingAdmin = users.find((user) => user.email.toLowerCase() === configuredAdminEmail.toLowerCase());
+  if (existingAdmin && existingAdmin.role !== "admin") {
+    throw new Error("ADMIN_EMAIL already belongs to a non-admin account. Configure a different admin email.");
   }
-  users.forEach((user) => {
-    if (user.role === "commuter") user.role = "civilian";
-    if (user.profile_completed === undefined) user.profile_completed = false;
-    if (user.email_verified === undefined) user.email_verified = true;
-  });
-  let startupStateChanged = false;
-  users.forEach((user) => {
-    if (typeof user.password === "string" && !isHashedPassword(user.password)) {
-      user.password = hashPassword(user.password);
-      startupStateChanged = true;
-    }
-  });
-  const removedDemoAccountIds = [];
-  if (process.env.DISABLE_DEMO_ACCOUNTS === "true") {
-    const demoAccountEmails = new Set(["admin@floodflow.local", "commuter@floodflow.local"]);
-    const demoAccounts = users.filter((user) => demoAccountEmails.has(user.email.toLocaleLowerCase("en")));
-    removedDemoAccountIds.push(...demoAccounts.map((user) => user.id));
-    users = users.filter((user) => !demoAccountEmails.has(user.email.toLocaleLowerCase("en")));
+  if (existingAdmin && !verifyPassword(existingAdmin.password, configuredAdminPassword)) {
+    existingAdmin.password = hashPassword(configuredAdminPassword);
+    startupStateChanged = true;
+  } else if (!existingAdmin) {
+    users.push({
+      id: newId(),
+      name: "FloodFlow Admin",
+      email: configuredAdminEmail,
+      password: hashPassword(configuredAdminPassword),
+      role: "admin",
+      coverage_area_id: coverageAreas[0]?.id ?? null,
+      profile_completed: true,
+      created_at: now(),
+    });
+    startupStateChanged = true;
   }
-  if (removedDemoAccountIds.length) startupStateChanged = true;
-  {
-    const highestId = Math.max(0, ...[coverageAreas, coverageAreaSuggestions, users, reports, advisories, assistanceRequests, notifications]
-      .flat().map((item) => Number(item.id)).filter((id) => Number.isFinite(id) && id < 100000000));
-    if (nextId <= highestId) {
-      nextId = highestId + 1;
-      startupStateChanged = true;
-    }
-  }
+} else if (configuredAdminEmail || configuredAdminPassword) {
+  console.error("Set both ADMIN_EMAIL and ADMIN_PASSWORD to provision the administrator account.");
+}
 
-  if (configuredAdminEmail && configuredAdminPassword) {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(configuredAdminEmail)) throw new Error("ADMIN_EMAIL must be a valid email address.");
-    if (configuredAdminPassword.length < 16 || configuredAdminPassword.length > 72) throw new Error("ADMIN_PASSWORD must contain 16 to 72 characters.");
-    const existingAdmin = users.find((user) => user.email.toLowerCase() === configuredAdminEmail.toLowerCase());
-    if (existingAdmin && existingAdmin.role !== "admin") {
-      throw new Error("ADMIN_EMAIL already belongs to a non-admin account. Configure a different admin email.");
-    }
-    if (existingAdmin && !verifyPassword(existingAdmin.password, configuredAdminPassword)) {
-      existingAdmin.password = hashPassword(configuredAdminPassword);
-      startupStateChanged = true;
-    } else if (!existingAdmin) {
-      users.push({
-        id: newId(),
-        name: "FloodFlow Admin",
-        email: configuredAdminEmail,
-        password: hashPassword(configuredAdminPassword),
-        role: "admin",
-        coverage_area_id: coverageAreas[0]?.id ?? null,
-        profile_completed: true,
-        created_at: now(),
-      });
-      startupStateChanged = true;
-    }
-  } else if (configuredAdminEmail || configuredAdminPassword) {
-    console.error("Set both ADMIN_EMAIL and ADMIN_PASSWORD to provision the administrator account.");
-  }
-
-  if (removedDemoAccountIds.length) {
-    for (const id of removedDemoAccountIds) await deletePhotosForEntity("profile", id);
-  }
-  if (startupStateChanged || !hadPersistedState || seedStreetsInDatabase) {
-    await saveAppState(seedStreetsInDatabase);
-    seedStreetsInDatabase = false;
-  }
+if (removedDemoAccountIds.length) {
+  const deleteProfilePhoto = database.prepare("DELETE FROM photos WHERE entity_type = 'profile' AND entity_id = ?");
+  removedDemoAccountIds.forEach((id) => deleteProfilePhoto.run(id));
+}
+if (startupStateChanged || !hadPersistedState || seedStreetsInDatabase) {
+  saveAppState(seedStreetsInDatabase);
+  seedStreetsInDatabase = false;
 }
 
 app.use((req, res, next) => {
   if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method) && req.path.startsWith("/api/")) {
     res.on("finish", () => {
       if (res.statusCode >= 400) return;
-      saveAppState(req.path.startsWith("/api/streets")).catch((error) => {
+      try {
+        saveAppState(req.path.startsWith("/api/streets"));
+      } catch (error) {
         console.error("Could not save to the database:", error.message);
-      });
+      }
     });
   }
   next();
@@ -561,22 +548,22 @@ function photoInput(body) {
   if (!mimeType || body.mime_type !== mimeType) throw new Error("Choose a valid PNG, JPEG, or WebP image.");
   return { data, mimeType, filename: path.basename(String(body.filename || "photo")).replace(/[\r\n]/g, "").slice(0, 120) || "photo" };
 }
-async function savePhoto(entityType, entityId, ownerId, body) {
+function savePhoto(entityType, entityId, ownerId, body) {
   const image = photoInput(body);
-  return persistPhoto(entityType, entityId, ownerId, image);
+  const result = database.prepare("INSERT INTO photos (entity_type, entity_id, owner_id, filename, mime_type, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(entityType, entityId, ownerId, image.filename, image.mimeType, image.data, now());
+  return Number(result.lastInsertRowid);
 }
-async function photoList(entityType, entityId) {
-  const photos = await loadPhotos(entityType, entityId);
-  return photos.map((photo) => ({
+function photoList(entityType, entityId) {
+  return database.prepare("SELECT id, filename, mime_type, data, created_at FROM photos WHERE entity_type = ? AND entity_id = ? ORDER BY id").all(entityType, entityId).map((photo) => ({
     id: photo.id,
     filename: photo.filename,
     mime_type: photo.mime_type,
-    data_url: `data:${photo.mime_type};base64,${photo.data.toString("base64")}`,
+    data_url: `data:${photo.mime_type};base64,${Buffer.from(photo.data).toString("base64")}`,
     created_at: photo.created_at,
   }));
 }
-async function deletePhoto(entityType, entityId, photoId) {
-  return removePhoto(entityType, entityId, photoId);
+function deletePhoto(entityType, entityId, photoId) {
+  return database.prepare("DELETE FROM photos WHERE id = ? AND entity_type = ? AND entity_id = ?").run(photoId, entityType, entityId).changes;
 }
 
 // Authentication and password-management routes
@@ -683,7 +670,7 @@ app.get("/verify-email", (req, res) => {
     user.email_verification_token = null;
     user.email_verification_expires_at = null;
     addNotification({ userId: user.id, type: "account_created", title: "Email verified", description: "Your email is verified. Sign in to complete your profile.", page: "profile", entityId: user.id });
-    saveAppState(false).catch((error) => console.error("Could not save to the database:", error.message));
+    saveAppState(false);
     title = "Email verified";
     message = "Your email is verified. You can sign in now.";
   }
@@ -765,26 +752,17 @@ app.put("/api/users/:id", auth, admin, (req, res) => {
   if (req.body.coverage_area_id !== undefined) u.coverage_area_id = req.body.coverage_area_id ? Number(req.body.coverage_area_id) : null;
   res.json(publicUser(u));
 });
-app.delete("/api/users/:id", auth, admin, async (req, res) => {
-  const i = users.findIndex((u) => u.id === Number(req.params.id));
-  if (i < 0) return bad(res, 404, "Not Found", "Resource not found.");
-  await deletePhotosForEntity("profile", users[i].id);
-  users.splice(i, 1);
-  res.status(204).send();
-});
-app.get("/api/users/me/profile-photo", auth, async (req, res) => res.json((await photoList("profile", req.user.id))[0] || null));
-app.post("/api/users/me/profile-photo", auth, async (req, res) => {
+app.delete("/api/users/:id", auth, admin, (req, res) => { const i = users.findIndex((u) => u.id === Number(req.params.id)); if (i < 0) return bad(res, 404, "Not Found", "Resource not found."); database.prepare("DELETE FROM photos WHERE entity_type = 'profile' AND entity_id = ?").run(users[i].id); users.splice(i, 1); res.status(204).send(); });
+app.get("/api/users/me/profile-photo", auth, (req, res) => res.json(photoList("profile", req.user.id)[0] || null));
+app.post("/api/users/me/profile-photo", auth, (req, res) => {
   try {
     const image = photoInput(req.body);
-    await deletePhotosForEntity("profile", req.user.id);
-    const id = await persistPhoto("profile", req.user.id, req.user.id, image);
-    res.status(201).json({ id });
+    database.prepare("DELETE FROM photos WHERE entity_type = 'profile' AND entity_id = ?").run(req.user.id);
+    const result = database.prepare("INSERT INTO photos (entity_type, entity_id, owner_id, filename, mime_type, data, created_at) VALUES ('profile', ?, ?, ?, ?, ?, ?)").run(req.user.id, req.user.id, image.filename, image.mimeType, image.data, now());
+    res.status(201).json({ id: Number(result.lastInsertRowid) });
   } catch (error) { bad(res, 400, "Bad Request", error.message); }
 });
-app.delete("/api/users/me/profile-photo", auth, async (req, res) => {
-  await deletePhotosForEntity("profile", req.user.id);
-  res.status(204).send();
-});
+app.delete("/api/users/me/profile-photo", auth, (req, res) => { database.prepare("DELETE FROM photos WHERE entity_type = 'profile' AND entity_id = ?").run(req.user.id); res.status(204).send(); });
 
 // Coverage-area and suggestion routes
 app.get("/api/coverage-areas/options", (req, res) => res.json(coverageAreas.filter((area) => area.is_active).map(({ id, name, barangay, city }) => ({ id, name, barangay, city }))));
@@ -973,24 +951,20 @@ app.post("/api/reports", auth, (req, res) => {
   res.status(201).json(withReportStreet(report));
 });
 app.get("/api/reports/:id", auth, (req, res) => { const r = findReport(req.params.id); if (!r || (req.user.role !== "admin" && r.status === "rejected" && r.reporter_id !== req.user.id)) return bad(res, 404, "Not Found", "Resource not found."); res.json(withReportStreet(r)); });
-app.get("/api/reports/:id/photos", auth, async (req, res) => {
-  const r = findReport(req.params.id);
-  if (!r || (r.status === "rejected" && req.user.role !== "admin" && r.reporter_id !== req.user.id)) return bad(res, 404, "Not Found", "Resource not found.");
-  res.json(await photoList("report", r.id));
-});
-app.post("/api/reports/:id/photos", auth, async (req, res) => {
+app.get("/api/reports/:id/photos", auth, (req, res) => { const r = findReport(req.params.id); if (!r || (r.status === "rejected" && req.user.role !== "admin" && r.reporter_id !== req.user.id)) return bad(res, 404, "Not Found", "Resource not found."); res.json(photoList("report", r.id)); });
+app.post("/api/reports/:id/photos", auth, (req, res) => {
   const r = findReport(req.params.id);
   if (!r) return bad(res, 404, "Not Found", "Resource not found.");
   if (req.user.role !== "admin" && r.reporter_id !== req.user.id) return bad(res, 403, "Forbidden", "You do not have permission to add photos to this report.");
-  if (await countPhotos("report", r.id) >= 5) return bad(res, 400, "Bad Request", "A report can have up to 5 photos.");
-  try { res.status(201).json({ id: await savePhoto("report", r.id, req.user.id, req.body) }); }
+  if (database.prepare("SELECT COUNT(*) AS count FROM photos WHERE entity_type = 'report' AND entity_id = ?").get(r.id).count >= 5) return bad(res, 400, "Bad Request", "A report can have up to 5 photos.");
+  try { res.status(201).json({ id: savePhoto("report", r.id, req.user.id, req.body) }); }
   catch (error) { bad(res, 400, "Bad Request", error.message); }
 });
-app.delete("/api/reports/:id/photos/:photoId", auth, async (req, res) => {
+app.delete("/api/reports/:id/photos/:photoId", auth, (req, res) => {
   const r = findReport(req.params.id);
   if (!r) return bad(res, 404, "Not Found", "Resource not found.");
   if (req.user.role !== "admin" && r.reporter_id !== req.user.id) return bad(res, 403, "Forbidden", "You do not have permission to delete photos from this report.");
-  if (!(await deletePhoto("report", r.id, Number(req.params.photoId)))) return bad(res, 404, "Not Found", "Photo not found.");
+  if (!deletePhoto("report", r.id, Number(req.params.photoId))) return bad(res, 404, "Not Found", "Photo not found.");
   res.status(204).send();
 });
 app.patch("/api/reports/:id", auth, (req, res) => {
@@ -1016,15 +990,7 @@ app.patch("/api/reports/:id", auth, (req, res) => {
   if (req.body.status === "resolved") addNotification({ userId: report.reporter_id, type: "report_status", title: "Flood report resolved", description: `Your report for ${findStreet(report.street_id)?.name || "a street"} was marked resolved.`, page: "reports", entityId: report.id });
   res.json(withReportStreet(report));
 });
-app.delete("/api/reports/:id", auth, async (req, res) => {
-  const r = findReport(req.params.id);
-  if (!r) return bad(res, 404, "Not Found", "Resource not found.");
-  if (req.user.role !== "admin" && (r.reporter_id !== req.user.id || r.status !== "pending")) return bad(res, 403, "Forbidden", "You do not have permission to perform this action.");
-  reports = reports.filter((x) => x !== r);
-  await deletePhotosForEntity("report", r.id);
-  assistanceRequests.forEach((a) => { if (a.report_id === r.id) a.report_id = null; });
-  res.status(204).send();
-});
+app.delete("/api/reports/:id", auth, (req, res) => { const r = findReport(req.params.id); if (!r) return bad(res, 404, "Not Found", "Resource not found."); if (req.user.role !== "admin" && (r.reporter_id !== req.user.id || r.status !== "pending")) return bad(res, 403, "Forbidden", "You do not have permission to perform this action."); reports = reports.filter((x) => x !== r); database.prepare("DELETE FROM photos WHERE entity_type = 'report' AND entity_id = ?").run(r.id); assistanceRequests.forEach((a) => { if (a.report_id === r.id) a.report_id = null; }); res.status(204).send(); });
 app.patch("/api/reports/:id/verification", auth, admin, (req, res) => {
   const report = findReport(req.params.id);
   if (!report) return bad(res, 404, "Not Found", "Resource not found.");
@@ -1104,24 +1070,20 @@ app.patch("/api/assistance-requests/:id/location", auth, (req, res) => {
   request.location_updated_at = now();
   res.json(withAssistanceStreet(request));
 });
-app.get("/api/assistance-requests/:id/photos", auth, async (req, res) => {
-  const a = findAssistance(req.params.id);
-  if (!a || (req.user.role !== "admin" && req.user.role !== "responder" && a.requester_id !== req.user.id)) return bad(res, 404, "Not Found", "Resource not found.");
-  res.json(await photoList("assistance", a.id));
-});
-app.post("/api/assistance-requests/:id/photos", auth, async (req, res) => {
+app.get("/api/assistance-requests/:id/photos", auth, (req, res) => { const a = findAssistance(req.params.id); if (!a || (req.user.role !== "admin" && req.user.role !== "responder" && a.requester_id !== req.user.id)) return bad(res, 404, "Not Found", "Resource not found."); res.json(photoList("assistance", a.id)); });
+app.post("/api/assistance-requests/:id/photos", auth, (req, res) => {
   const a = findAssistance(req.params.id);
   if (!a) return bad(res, 404, "Not Found", "Resource not found.");
   if (req.user.role !== "admin" && a.requester_id !== req.user.id) return bad(res, 403, "Forbidden", "You do not have permission to add photos to this request.");
-  if (await countPhotos("assistance", a.id) >= 5) return bad(res, 400, "Bad Request", "An assistance request can have up to 5 photos.");
-  try { res.status(201).json({ id: await savePhoto("assistance", a.id, req.user.id, req.body) }); }
+  if (database.prepare("SELECT COUNT(*) AS count FROM photos WHERE entity_type = 'assistance' AND entity_id = ?").get(a.id).count >= 5) return bad(res, 400, "Bad Request", "An assistance request can have up to 5 photos.");
+  try { res.status(201).json({ id: savePhoto("assistance", a.id, req.user.id, req.body) }); }
   catch (error) { bad(res, 400, "Bad Request", error.message); }
 });
-app.delete("/api/assistance-requests/:id/photos/:photoId", auth, async (req, res) => {
+app.delete("/api/assistance-requests/:id/photos/:photoId", auth, (req, res) => {
   const a = findAssistance(req.params.id);
   if (!a) return bad(res, 404, "Not Found", "Resource not found.");
   if (req.user.role !== "admin" && a.requester_id !== req.user.id) return bad(res, 403, "Forbidden", "You do not have permission to delete photos from this request.");
-  if (!(await deletePhoto("assistance", a.id, Number(req.params.photoId)))) return bad(res, 404, "Not Found", "Photo not found.");
+  if (!deletePhoto("assistance", a.id, Number(req.params.photoId))) return bad(res, 404, "Not Found", "Photo not found.");
   res.status(204).send();
 });
 app.patch("/api/assistance-requests/:id", auth, (req, res) => {
@@ -1136,14 +1098,7 @@ app.patch("/api/assistance-requests/:id", auth, (req, res) => {
   request.updated_at = now();
   res.json(withAssistanceStreet(request));
 });
-app.delete("/api/assistance-requests/:id", auth, async (req, res) => {
-  const i = assistanceRequests.findIndex((a) => a.id === Number(req.params.id));
-  if (i < 0) return bad(res, 404, "Not Found", "Resource not found.");
-  if (req.user.role !== "admin" && assistanceRequests[i].requester_id !== req.user.id) return bad(res, 403, "Forbidden", "You do not have permission.");
-  await deletePhotosForEntity("assistance", assistanceRequests[i].id);
-  assistanceRequests.splice(i, 1);
-  res.status(204).send();
-});
+app.delete("/api/assistance-requests/:id", auth, (req, res) => { const i = assistanceRequests.findIndex((a) => a.id === Number(req.params.id)); if (i < 0) return bad(res, 404, "Not Found", "Resource not found."); if (req.user.role !== "admin" && assistanceRequests[i].requester_id !== req.user.id) return bad(res, 403, "Forbidden", "You do not have permission."); database.prepare("DELETE FROM photos WHERE entity_type = 'assistance' AND entity_id = ?").run(assistanceRequests[i].id); assistanceRequests.splice(i, 1); res.status(204).send(); });
 app.patch("/api/assistance-requests/:id/status", auth, responderOrAdmin, (req, res) => {
   const request = findAssistance(req.params.id);
   if (!request) return bad(res, 404, "Not Found", "Resource not found.");
@@ -1169,19 +1124,9 @@ app.patch("/api/assistance-requests/:id/status", auth, responderOrAdmin, (req, r
 // Serve the application shell for the root URL
 app.get("/", (req, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
 
-const ready = initializePersistence().catch((error) => {
-  console.error("Failed to connect to MongoDB:", error.message);
-  throw error;
-});
-
 // Start the HTTP server only when this file is the process entry point
 if (require.main === module) {
-  ready
-    .then(() => {
-      app.listen(port, () => console.log(`FloodFlow is running at http://localhost:${port}`));
-    })
-    .catch(() => process.exit(1));
+  app.listen(port, () => console.log(`FloodFlow is running at http://localhost:${port}`));
 }
 
 module.exports = app;
-module.exports.ready = ready;

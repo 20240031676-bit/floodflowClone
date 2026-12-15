@@ -11,12 +11,12 @@ is available at [floodflow-cdo.onrender.com](https://floodflow-cdo.onrender.com)
 The write-up is a draft for the course submission. Complete its instructor, date,
 member-profile, and schedule details, replace the MongoDB screenshot placeholders
 with genuine evidence, and update the table of contents in Word before submitting.
+MongoDB is not integrated into the hosted application; the live app uses SQLite.
 
 ## Requirements
 
 - Node.js 22.13.0 or later
 - npm (included with Node.js)
-- A MongoDB Atlas (or other MongoDB) connection string in `MONGODB_URI`
 - Internet access for OpenStreetMap map tiles and external routing services
 
 ## Run locally
@@ -34,28 +34,23 @@ with genuine evidence, and update the table of contents in Word before submittin
    npm install
    ```
 
-3. Create a `.env` file with at least:
-
-   ```env
-   MONGODB_URI=mongodb+srv://USER:PASSWORD@CLUSTER.mongodb.net/floodflow
-   ```
-
-   Copy the URI from Atlas → Connect → Drivers (Node.js). Do not commit `.env`.
-
-4. Start the website:
+3. Start the website:
 
    ```sh
    npm start
    ```
 
-5. Open [http://localhost:3000](http://localhost:3000) in a browser.
+4. Open [http://localhost:3000](http://localhost:3000) in a browser.
 
 For development with automatic server restarts when files change, run `npm run dev`.
 
+The server creates its SQLite database automatically at `data/floodflow.sqlite` on first run. Keep the `data` directory writable. Database files are ignored by Git.
+
 FloodFlow stores users, streets, reports, requests, advisories, notifications,
-coverage areas, and photos in MongoDB collections. See the
-[database layout and migration notes](docs/database.md) for the collection map,
-indexes, and SQLite → MongoDB import script.
+and coverage areas in separate SQLite tables. Existing installations are
+migrated from the legacy JSON snapshot tables automatically. See the
+[database layout and migration notes](docs/database.md) for the table map and
+backup guidance.
 
 New signups must verify their email before signing in. Verification links expire
 after 24 hours; configure the Brevo settings below to send them.
@@ -108,8 +103,7 @@ Runtime settings:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `3000` | HTTP port for the site and API |
-| `MONGODB_URI` | unset (required) | MongoDB connection string; keep it secret |
-| `FLOODFLOW_DB_PATH` | `data/floodflow.sqlite` | SQLite file used only by `npm run migrate:mongo` |
+| `FLOODFLOW_DB_PATH` | `data/floodflow.sqlite` | Location of the SQLite database |
 | `DISABLE_DEMO_ACCOUNTS` | unset | Set to `true` to remove seeded development accounts |
 | `DISABLE_PASSWORD_RECOVERY` | unset | Set to `true` to disable unauthenticated password resets |
 | `ADMIN_EMAIL` | unset | Email for the managed administrator account; Render sets `admin@floodflow.mark` |
@@ -122,18 +116,10 @@ Runtime settings:
 Example on Linux or macOS:
 
 ```sh
-PORT=8080 MONGODB_URI="mongodb+srv://USER:PASSWORD@CLUSTER.mongodb.net/floodflow" npm start
+PORT=8080 FLOODFLOW_DB_PATH=./data/dev.sqlite npm start
 ```
 
 Then open `http://localhost:8080`.
-
-To import an existing SQLite database into MongoDB:
-
-```sh
-npm run migrate:mongo:dry-run
-npm run migrate:mongo
-npm run migrate:mongo:verify
-```
 
 ## API documentation and tests
 
@@ -155,12 +141,10 @@ The included [render.yaml](render.yaml) defines a free Render web service from t
 `frontend` branch. Connect the repository
 [`20240031676-bit/floodflowClone`](https://github.com/20240031676-bit/floodflowClone)
 to a Render Blueprint. Render installs dependencies with `npm ci` and starts the
-app with `npm start`. In the service **Environment** settings, set secret values
-for `MONGODB_URI` and `ADMIN_PASSWORD` (declared with `sync: false` in the
-blueprint). Pushes to `frontend` trigger deployments.
+app with `npm start`. Add `ADMIN_PASSWORD` in the service's **Environment**
+settings; Render keeps this value private. Pushes to `frontend` trigger deployments.
 
-Application data lives in MongoDB Atlas, so Render's ephemeral disk is not used
-as the primary database.
+The free service uses an ephemeral filesystem, so SQLite data can be lost when the service restarts or deploys. Use persistent storage before relying on it for real reports or accounts.
 
 ## Street data
 

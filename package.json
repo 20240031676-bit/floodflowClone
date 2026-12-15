@@ -6,19 +6,9 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test --test-concurrency=1 tests/*.test.js",
-    "migrate:mongo": "node scripts/migrate-sqlite-to-mongodb.js",
-    "migrate:mongo:dry-run": "node scripts/migrate-sqlite-to-mongodb.js --dry-run",
-    "migrate:mongo:verify": "node scripts/migrate-sqlite-to-mongodb.js --verify-only"
+    "test": "node --test tests/*.test.js"
   },
-  "keywords": [
-    "flood",
-    "express",
-    "openapi",
-    "swagger",
-    "email-verification",
-    "cagayan-de-oro"
-  ],
+  "keywords": ["flood", "express", "openapi", "swagger", "email-verification", "cagayan-de-oro"],
   "author": "MojoGojo (ITCC 14)",
   "license": "ISC",
   "type": "commonjs",
@@ -28,11 +18,7 @@
   "dependencies": {
     "express": "^5.3.0",
     "leaflet": "^1.9.4",
-    "mongodb": "^7.10.0",
     "swagger-ui-express": "^5.0.1",
     "yamljs": "^0.3.0"
-  },
-  "devDependencies": {
-    "mongodb-memory-server": "^12.0.0"
   }
 }

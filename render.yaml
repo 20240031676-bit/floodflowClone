@@ -10,8 +10,6 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 22.13.0
-      - key: MONGODB_URI
-        sync: false
       - key: DISABLE_DEMO_ACCOUNTS
         value: "true"
       - key: DISABLE_PASSWORD_RECOVERY

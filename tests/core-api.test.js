@@ -1,40 +1,40 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const test = require("node:test");
-const {
-  createMemoryMongo,
-  stopMemoryMongo,
-  seedPersistedState,
-  loadApp,
-  minimalSeedState,
-} = require("./helpers/mongo");
 
 test("core API workflows, permissions, persistence, and static endpoints", async (t) => {
+  const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "floodflow-core-"));
+  const databasePath = path.join(temporaryDirectory, "core.sqlite");
   const previousEnvironment = {
-    MONGODB_URI: process.env.MONGODB_URI,
+    FLOODFLOW_DB_PATH: process.env.FLOODFLOW_DB_PATH,
     DISABLE_DEMO_ACCOUNTS: process.env.DISABLE_DEMO_ACCOUNTS,
     DISABLE_PASSWORD_RECOVERY: process.env.DISABLE_PASSWORD_RECOVERY,
     ADMIN_EMAIL: process.env.ADMIN_EMAIL,
     ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
   };
+  process.env.FLOODFLOW_DB_PATH = databasePath;
   process.env.DISABLE_DEMO_ACCOUNTS = "false";
   delete process.env.DISABLE_PASSWORD_RECOVERY;
   delete process.env.ADMIN_EMAIL;
   delete process.env.ADMIN_PASSWORD;
 
-  const { memoryServer } = await createMemoryMongo("core_api");
-  await seedPersistedState(minimalSeedState());
-  const app = await loadApp();
-  const database = require("../src/database");
+  const app = require("../server");
+  const database = require("../src/database").database;
   const server = app.listen(0);
   t.after(async () => {
     await new Promise((resolve) => server.close(resolve));
-    await stopMemoryMongo(memoryServer);
+    if (database.isOpen) database.close();
+    delete require.cache[require.resolve("../server")];
+    delete require.cache[require.resolve("../src/database")];
     for (const [key, value] of Object.entries(previousEnvironment)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+    fs.rmSync(temporaryDirectory, { recursive: true, force: true });
   });
   await new Promise((resolve) => server.once("listening", resolve));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -169,7 +169,4 @@ test("core API workflows, permissions, persistence, and static endpoints", async
 
   assert.equal((await call("DELETE", `/api/coverage-areas/${areaId}`, { token: adminToken })).status, 409);
   assert.equal((await call("DELETE", `/api/streets/${streetId}`, { token: adminToken })).status, 409);
-
-  const photoCount = await database.countPhotos("report", report.body.id);
-  assert.equal(photoCount, 1);
 });
