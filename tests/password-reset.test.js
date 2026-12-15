@@ -12,8 +12,14 @@ test("password reset rejects the old password and accepts the new password", asy
 
   const app = require("../server");
   const server = app.listen(0);
-  t.after(() => {
-    server.close();
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    const databaseModule = require("../src/database");
+    if (databaseModule.database.isOpen) databaseModule.database.close();
+    delete require.cache[require.resolve("../server")];
+    delete require.cache[require.resolve("../src/database")];
+    delete process.env.FLOODFLOW_DB_PATH;
+    delete process.env.PORT;
     fs.rmSync(temporaryDirectory, { recursive: true, force: true });
   });
   await new Promise((resolve) => server.once("listening", resolve));

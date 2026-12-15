@@ -31,8 +31,12 @@ test("disabled demo accounts are removed from normalized storage and cannot sign
   process.env.DISABLE_DEMO_ACCOUNTS = "true";
   const app = require("../server");
   const server = app.listen(0);
-  t.after(() => {
-    server.close();
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    const databaseModule = require("../src/database");
+    if (databaseModule.database.isOpen) databaseModule.database.close();
+    delete require.cache[require.resolve("../server")];
+    delete require.cache[require.resolve("../src/database")];
     delete process.env.FLOODFLOW_DB_PATH;
     delete process.env.DISABLE_DEMO_ACCOUNTS;
     fs.rmSync(temporaryDirectory, { recursive: true, force: true });

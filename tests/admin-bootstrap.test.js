@@ -31,6 +31,10 @@ test("configured administrator is provisioned with a hashed password and recover
   };
   t.after(async () => {
     await Promise.all(servers.filter((server) => server.listening).map((server) => new Promise((resolve) => server.close(resolve))));
+    const databaseModule = require("../src/database");
+    if (databaseModule.database.isOpen) databaseModule.database.close();
+    delete require.cache[require.resolve("../server")];
+    delete require.cache[require.resolve("../src/database")];
     for (const [key, value] of Object.entries(previousEnvironment)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
