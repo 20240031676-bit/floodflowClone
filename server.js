@@ -37,7 +37,7 @@ const defaultStreets = require("./src/database/default-streets");
 const app = express();
 app.set("trust proxy", 1);
 const port = process.env.PORT || 3000;
-app.use(express.json({ limit: "8mb" }));
+app.use(express.json({ limit: "12mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 app.use("/vendor/leaflet", express.static(path.join(__dirname, "node_modules", "leaflet", "dist")));
 
@@ -565,12 +565,19 @@ function photoMime(buffer) {
   if (buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") return "image/webp";
   return null;
 }
+function canonicalPhotoMime(value) {
+  const mimeType = String(value || "").trim().toLowerCase();
+  if (mimeType === "image/jpg" || mimeType === "image/pjpeg") return "image/jpeg";
+  if (mimeType === "image/x-png") return "image/png";
+  return mimeType;
+}
 function photoInput(body) {
   if (typeof body.data !== "string" || !/^[A-Za-z0-9+/]+={0,2}$/.test(body.data)) throw new Error("Choose a valid PNG, JPEG, or WebP image.");
   const data = Buffer.from(body.data, "base64");
   if (!data.length || data.length > 5 * 1024 * 1024) throw new Error("Each image must be smaller than 5 MB.");
   const mimeType = photoMime(data);
-  if (!mimeType || body.mime_type !== mimeType) throw new Error("Choose a valid PNG, JPEG, or WebP image.");
+  const declaredMime = canonicalPhotoMime(body.mime_type);
+  if (!mimeType || (declaredMime && declaredMime !== mimeType)) throw new Error("Choose a valid PNG, JPEG, or WebP image.");
   return { data, mimeType, filename: path.basename(String(body.filename || "photo")).replace(/[\r\n]/g, "").slice(0, 120) || "photo" };
 }
 async function savePhoto(entityType, entityId, ownerId, body) {
@@ -1223,6 +1230,18 @@ app.patch("/api/assistance-requests/:id/status", auth, responderOrAdmin, (req, r
 
 // Serve the application shell for the root URL
 app.get("/", (req, res) => res.sendFile(path.join(__dirname, "public", "index.html")));
+
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err?.type === "entity.too.large" || err?.status === 413 || err?.name === "PayloadTooLargeError") {
+    return bad(res, 413, "Payload Too Large", "Each image must be smaller than 5 MB.");
+  }
+  if (err?.type === "entity.parse.failed") {
+    return bad(res, 400, "Bad Request", "Validation failed.");
+  }
+  console.error(err);
+  return bad(res, 500, "Internal Server Error", "Something went wrong.");
+});
 
 const ready = initializePersistence().catch((error) => {
   console.error("Failed to connect to MongoDB:", error.message);

@@ -148,6 +148,20 @@ test("core API workflows, permissions, persistence, and static endpoints", async
   });
   assert.equal(photo.status, 201);
   assert.equal((await call("GET", `/api/reports/${report.body.id}/photos`, { token: commuterToken })).status, 200);
+  const jpeg = Buffer.from([255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 255, 217]).toString("base64");
+  const jpegAlias = await call("POST", "/api/users/me/profile-photo", {
+    token: commuterToken,
+    body: { data: jpeg, mime_type: "image/jpg", filename: "windows.jpg" },
+  });
+  assert.equal(jpegAlias.status, 201);
+  const missingMime = await call("POST", "/api/users/me/profile-photo", {
+    token: commuterToken,
+    body: { data: jpeg, mime_type: "", filename: "camera.jpg" },
+  });
+  assert.equal(missingMime.status, 201);
+  const profilePhoto = await call("GET", "/api/users/me/profile-photo", { token: commuterToken });
+  assert.equal(profilePhoto.status, 200);
+  assert.equal(profilePhoto.body.mime_type, "image/jpeg");
 
   const notifications = await call("GET", "/api/notifications", { token: commuterToken });
   assert.equal(notifications.status, 200);
