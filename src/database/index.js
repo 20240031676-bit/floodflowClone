@@ -48,22 +48,31 @@ function fromBinary(value) {
 }
 
 async function ensureIndexes(database) {
-  await database.collection("users").createIndex(
-    { email: 1 },
-    { unique: true, collation: { locale: "en", strength: 2 }, name: "users_email_unique" },
-  );
-  await database.collection("streets").createIndex({ coverage_area_id: 1 }, { name: "streets_coverage_area_idx" });
-  await database.collection("streets").createIndex({ catalog_id: 1 }, { name: "streets_catalog_id_idx" });
-  await database.collection("reports").createIndex({ street_id: 1, observed_at: -1 }, { name: "reports_street_observed_idx" });
-  await database.collection("reports").createIndex({ status: 1, expires_at: 1 }, { name: "reports_status_expires_idx" });
-  await database.collection("notifications").createIndex({ user_id: 1, created_at: -1 }, { name: "notifications_user_created_idx" });
-  await database.collection("notifications").createIndex({ admin_only: 1, created_at: -1 }, { name: "notifications_admin_created_idx" });
-  await database.collection("photos").createIndex({ entity_type: 1, entity_id: 1 }, { name: "photos_entity_idx" });
-  await database.collection("photos").createIndex({ owner_id: 1 }, { name: "photos_owner_idx" });
-  await database.collection("coverage_area_suggestions").createIndex({ status: 1 }, { name: "coverage_area_suggestions_status_idx" });
-  await database.collection("advisories").createIndex({ expires_at: 1 }, { name: "advisories_expiry_idx" });
-  await database.collection("assistance_requests").createIndex({ requester_id: 1 }, { name: "assistance_requests_requester_idx" });
-  await database.collection("assistance_requests").createIndex({ status: 1 }, { name: "assistance_requests_status_idx" });
+  async function createIndexIfNotExists(collectionName, key, options) {
+    const collection = database.collection(collectionName);
+    const existingIndexes = await collection.indexes();
+    const keyPattern = JSON.stringify(key);
+    const exists = existingIndexes.some(
+      (idx) => JSON.stringify(idx.key) === keyPattern && idx.name !== "_id_"
+    );
+    if (!exists) {
+      await collection.createIndex(key, options);
+    }
+  }
+
+  await createIndexIfNotExists("users", { email: 1 }, { unique: true, collation: { locale: "en", strength: 2 }, name: "users_email_unique" });
+  await createIndexIfNotExists("streets", { coverage_area_id: 1 }, { name: "streets_coverage_area_idx" });
+  await createIndexIfNotExists("streets", { catalog_id: 1 }, { name: "streets_catalog_id_idx" });
+  await createIndexIfNotExists("reports", { street_id: 1, observed_at: -1 }, { name: "reports_street_observed_idx" });
+  await createIndexIfNotExists("reports", { status: 1, expires_at: 1 }, { name: "reports_status_expires_idx" });
+  await createIndexIfNotExists("notifications", { user_id: 1, created_at: -1 }, { name: "notifications_user_created_idx" });
+  await createIndexIfNotExists("notifications", { admin_only: 1, created_at: -1 }, { name: "notifications_admin_created_idx" });
+  await createIndexIfNotExists("photos", { entity_type: 1, entity_id: 1 }, { name: "photos_entity_idx" });
+  await createIndexIfNotExists("photos", { owner_id: 1 }, { name: "photos_owner_idx" });
+  await createIndexIfNotExists("coverage_area_suggestions", { status: 1 }, { name: "coverage_area_suggestions_status_idx" });
+  await createIndexIfNotExists("advisories", { expires_at: 1 }, { name: "advisories_expiry_idx" });
+  await createIndexIfNotExists("assistance_requests", { requester_id: 1 }, { name: "assistance_requests_requester_idx" });
+  await createIndexIfNotExists("assistance_requests", { status: 1 }, { name: "assistance_requests_status_idx" });
 }
 
 async function connect(uri = process.env.MONGODB_URI) {
