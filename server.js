@@ -274,6 +274,7 @@ async function initializePersistence() {
     nextId = persistedState.nextId;
   }
   // Ensure default coverage areas exist if database is initialized but empty
+  let startupStateChanged = false;
   if (!coverageAreas.length) {
     coverageAreas = [
       { id: 1, name: "Carmen Hub", barangay: "Carmen", city: "Cagayan de Oro", district: "first_district", is_coastal_riverfront: false, description: "Low-lying residential and school areas.", is_active: true, created_at: now() },
@@ -287,7 +288,6 @@ async function initializePersistence() {
     if (user.profile_completed === undefined) user.profile_completed = false;
     if (user.email_verified === undefined) user.email_verified = true;
   });
-  let startupStateChanged = false;
   users.forEach((user) => {
     if (typeof user.password === "string" && !isHashedPassword(user.password)) {
       user.password = hashPassword(user.password);
