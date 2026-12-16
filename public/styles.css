@@ -87,7 +87,7 @@ body { margin: 0; min-height: 100vh; font-family: Inter, ui-sans-serif, system-u
 .level-severe, .status-critical { background: #fde8ea; color: #c85a64; }
 .level-high, .level-moderate { background: #fff0dc; color: #c88732; }
 .level-low, .level-clear { background: #def1ec; color: #32866f; }
-.level-no_recent_reports { background: #edf0f2; color: #7b8b95; }
+.level-no_recent_reports { background: #e8edf2; color: #4a5a6a; border: 1px solid #d0d8e0; }
 .advisory { border-left: 4px solid var(--amber); padding: 13px 14px; margin-bottom: 9px; border-radius: 10px; background: rgba(255,255,255,.55); }
 .advisory strong { display: block; margin-bottom: 4px; }
 .advisory p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
