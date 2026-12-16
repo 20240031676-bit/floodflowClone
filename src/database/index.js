@@ -50,7 +50,12 @@ function fromBinary(value) {
 async function ensureIndexes(database) {
   async function createIndexIfNotExists(collectionName, key, options) {
     const collection = database.collection(collectionName);
-    const existingIndexes = await collection.indexes();
+    let existingIndexes = [];
+    try {
+      existingIndexes = await collection.indexes();
+    } catch (error) {
+      if (error.code !== 26 && error.codeName !== "NamespaceNotFound") throw error;
+    }
     const keyPattern = JSON.stringify(key);
     const exists = existingIndexes.some(
       (idx) => JSON.stringify(idx.key) === keyPattern && idx.name !== "_id_"

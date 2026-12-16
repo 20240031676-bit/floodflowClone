@@ -49,7 +49,8 @@ async function api(path, options = {}) {
   if (response.status === 204) return null;
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error(data.message || "Something went wrong");
+    const fallback = response.status === 413 ? "Each image must be smaller than 5 MB." : "Something went wrong";
+    const error = new Error(data.message || fallback);
     error.status = response.status;
     throw error;
   }
@@ -83,11 +84,72 @@ function bindPasswordToggles(root = document) {
     };
   });
 }
+const PHOTO_MAX_BYTES = 5 * 1024 * 1024;
+function canonicalImageType(type) {
+  const value = String(type || "").trim().toLowerCase();
+  if (value === "image/jpg" || value === "image/pjpeg") return "image/jpeg";
+  if (value === "image/x-png") return "image/png";
+  return value;
+}
+async function decodeImageFile(file) {
+  if (typeof createImageBitmap === "function") {
+    try { return await createImageBitmap(file); } catch { /* Use an Image element when the browser cannot decode the file that way. */ }
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    return await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("Choose a valid PNG, JPEG, or WebP image."));
+      image.src = url;
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+function canvasToBlob(canvas, type, quality) {
+  return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+}
+async function preparedPhotoFile(file) {
+  const type = canonicalImageType(file.type);
+  const allowed = type === "image/png" || type === "image/jpeg" || type === "image/webp";
+  if (allowed && file.size > 0 && file.size <= PHOTO_MAX_BYTES) {
+    return type === file.type ? file : new File([file], file.name || "photo.jpg", { type });
+  }
+  let source;
+  try {
+    source = await decodeImageFile(file);
+  } catch {
+    throw new Error(file.size > PHOTO_MAX_BYTES ? "Each image must be smaller than 5 MB." : "Choose a valid PNG, JPEG, or WebP image.");
+  }
+  const width = source.width || source.naturalWidth;
+  const height = source.height || source.naturalHeight;
+  if (!width || !height) throw new Error("Choose a valid PNG, JPEG, or WebP image.");
+  const scale = Math.min(1, 1920 / Math.max(width, height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  canvas.getContext("2d").drawImage(source, 0, 0, canvas.width, canvas.height);
+  if (typeof source.close === "function") source.close();
+  const outputType = type === "image/png" && file.size <= PHOTO_MAX_BYTES ? "image/png" : "image/jpeg";
+  let quality = 0.88;
+  let blob = await canvasToBlob(canvas, outputType, outputType === "image/jpeg" ? quality : undefined);
+  while (blob && blob.size > PHOTO_MAX_BYTES && outputType === "image/jpeg" && quality > 0.45) {
+    quality -= 0.12;
+    blob = await canvasToBlob(canvas, "image/jpeg", quality);
+  }
+  if (!blob) throw new Error("Choose a valid PNG, JPEG, or WebP image.");
+  if (blob.size > PHOTO_MAX_BYTES) throw new Error("Each image must be smaller than 5 MB.");
+  const extension = blob.type === "image/png" ? ".png" : blob.type === "image/webp" ? ".webp" : ".jpg";
+  const base = String(file.name || "photo").replace(/\.[^.]+$/, "") || "photo";
+  return new File([blob], `${base}${extension}`, { type: blob.type || "image/jpeg" });
+}
 async function imagePayload(file) {
-  const bytes = new Uint8Array(await file.arrayBuffer());
+  const prepared = await preparedPhotoFile(file);
+  const bytes = new Uint8Array(await prepared.arrayBuffer());
   let binary = "";
   for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  return { filename: file.name, mime_type: file.type, data: btoa(binary) };
+  return { filename: prepared.name, mime_type: canonicalImageType(prepared.type) || prepared.type, data: btoa(binary) };
 }
 async function uploadPhotoFiles(endpoint, files) {
   for (const file of files) await api(endpoint, { method:"POST", body:JSON.stringify(await imagePayload(file)) });
