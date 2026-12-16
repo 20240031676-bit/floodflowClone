@@ -273,6 +273,15 @@ async function initializePersistence() {
     notifications = persistedState.notifications;
     nextId = persistedState.nextId;
   }
+  // Ensure default coverage areas exist if database is initialized but empty
+  if (!coverageAreas.length) {
+    coverageAreas = [
+      { id: 1, name: "Carmen Hub", barangay: "Carmen", city: "Cagayan de Oro", district: "first_district", is_coastal_riverfront: false, description: "Low-lying residential and school areas.", is_active: true, created_at: now() },
+      { id: 2, name: "Macasandig Zone", barangay: "Macasandig", city: "Cagayan de Oro", district: "second_district", is_coastal_riverfront: false, description: "River-adjacent evacuation route.", is_active: true, created_at: now() },
+      { id: 3, name: "Bulua Corridor", barangay: "Bulua", city: "Cagayan de Oro", district: "first_district", is_coastal_riverfront: true, description: "Coastal and riverfront zone.", is_active: true, created_at: now() },
+    ];
+    startupStateChanged = true;
+  }
   users.forEach((user) => {
     if (user.role === "commuter") user.role = "civilian";
     if (user.profile_completed === undefined) user.profile_completed = false;
