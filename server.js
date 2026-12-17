@@ -219,11 +219,15 @@ function verifyPassword(storedPassword, candidatePassword) {
   return crypto.timingSafeEqual(actual, expected);
 }
 
-let coverageAreas = [
-  { id: 1, name: "Carmen Hub", barangay: "Carmen", city: "Cagayan de Oro", district: "first_district", is_coastal_riverfront: false, description: "Low-lying residential and school areas.", is_active: true, created_at: now() },
-  { id: 2, name: "Macasandig Zone", barangay: "Macasandig", city: "Cagayan de Oro", district: "second_district", is_coastal_riverfront: false, description: "River-adjacent evacuation route.", is_active: true, created_at: now() },
-  { id: 3, name: "Bulua Corridor", barangay: "Bulua", city: "Cagayan de Oro", district: "first_district", is_coastal_riverfront: true, description: "Coastal and riverfront zone.", is_active: true, created_at: now() },
-];
+function defaultCoverageAreas() {
+  return [
+    { id: 1, name: "Carmen Hub", barangay: "Carmen", city: "Cagayan de Oro", district: "first_district", is_coastal_riverfront: false, description: "Low-lying residential and school areas.", is_active: true, created_at: now() },
+    { id: 2, name: "Macasandig Zone", barangay: "Macasandig", city: "Cagayan de Oro", district: "second_district", is_coastal_riverfront: false, description: "River-adjacent evacuation route.", is_active: true, created_at: now() },
+    { id: 3, name: "Bulua Corridor", barangay: "Bulua", city: "Cagayan de Oro", district: "first_district", is_coastal_riverfront: true, description: "Coastal and riverfront zone.", is_active: true, created_at: now() },
+  ];
+}
+
+let coverageAreas = defaultCoverageAreas();
 let coverageAreaSuggestions = [];
 
 let users = [
@@ -276,11 +280,7 @@ async function initializePersistence() {
   // Ensure default coverage areas exist if database is initialized but empty
   let startupStateChanged = false;
   if (!coverageAreas.length) {
-    coverageAreas = [
-      { id: 1, name: "Carmen Hub", barangay: "Carmen", city: "Cagayan de Oro", district: "first_district", is_coastal_riverfront: false, description: "Low-lying residential and school areas.", is_active: true, created_at: now() },
-      { id: 2, name: "Macasandig Zone", barangay: "Macasandig", city: "Cagayan de Oro", district: "second_district", is_coastal_riverfront: false, description: "River-adjacent evacuation route.", is_active: true, created_at: now() },
-      { id: 3, name: "Bulua Corridor", barangay: "Bulua", city: "Cagayan de Oro", district: "first_district", is_coastal_riverfront: true, description: "Coastal and riverfront zone.", is_active: true, created_at: now() },
-    ];
+    coverageAreas = defaultCoverageAreas();
     startupStateChanged = true;
   }
   users.forEach((user) => {
